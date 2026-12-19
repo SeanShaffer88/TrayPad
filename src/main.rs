@@ -1,0 +1,18 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+//! TrayPad: a bare AMOLED notepad. One black window, no menus, no
+//! buttons. Ctrl+scroll zooms. The text saves itself and comes back
+//! on the next run. Pure Rust, no third-party crates, raw Win32 —
+//! the TrayVault way.
+
+mod core;
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod win32;
+
+fn main() {
+    #[cfg(windows)]
+    app::run();
+}
