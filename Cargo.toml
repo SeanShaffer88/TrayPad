@@ -1,0 +1,12 @@
+[package]
+name = "traypad"
+version = "1.0.0"
+edition = "2021"
+description = "A bare AMOLED notepad: one black window, no menus, no buttons. Text saves itself."
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
