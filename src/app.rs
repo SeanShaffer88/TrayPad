@@ -22,6 +22,7 @@ struct State {
     black_brush: HBRUSH,
     font_px: i32,
     dir: PathBuf,
+    last_saved: String,
 }
 
 thread_local! {
@@ -64,18 +65,31 @@ fn apply_font(px: i32) {
     }
 }
 
-fn save_now() {
-    let Some((edit, dir, font_px)) = with_state(|s| (s.edit, s.dir.clone(), s.font_px)) else {
-        return;
-    };
-    let text = unsafe {
+fn editor_text(edit: HWND) -> String {
+    unsafe {
         let len = GetWindowTextLengthW(edit);
         let mut buf = vec![0u16; (len + 1) as usize];
         let copied = GetWindowTextW(edit, buf.as_mut_ptr(), len + 1);
         String::from_utf16_lossy(&buf[..copied as usize])
+    }
+}
+
+fn save_now() -> std::io::Result<()> {
+    let Some((edit, dir, last_saved)) = with_state(|s| (s.edit, s.dir.clone(), s.last_saved.clone())) else {
+        return Ok(());
     };
-    let _ = core::save_text(&dir, &text);
-    let _ = core::save_zoom(&dir, font_px);
+    let text = editor_text(edit);
+    if text != last_saved {
+        core::save_text(&dir, &text)?;
+        with_state(|s| s.last_saved = text);
+    }
+    Ok(())
+}
+
+fn storage_message(window: HWND, text: &str) {
+    let text = wide(text);
+    let title = wide("TrayPad");
+    unsafe { MessageBoxW(window, text.as_ptr(), title.as_ptr(), 0x10); }
 }
 
 unsafe extern "system" fn edit_proc(
@@ -102,7 +116,9 @@ unsafe extern "system" fn edit_proc(
             let next = with_state(|s| core::zoom_by(s.font_px, notches));
             if let Some(next) = next {
                 apply_font(next);
-                save_now();
+                if let Some(dir) = with_state(|s| s.dir.clone()) {
+                    let _ = core::save_zoom(&dir, next);
+                }
             }
         }
         return 0;
@@ -213,7 +229,7 @@ unsafe extern "system" fn window_proc(
         WM_TIMER => {
             if w == SAVE_TIMER {
                 KillTimer(hwnd, SAVE_TIMER);
-                save_now();
+                let _ = save_now();
             }
             0
         }
@@ -234,7 +250,12 @@ unsafe extern "system" fn window_proc(
         WM_CLOSE => {
             // Flush before destruction while the edit control is still valid.
             KillTimer(hwnd, SAVE_TIMER);
-            save_now();
+            if let Err(err) = save_now() {
+                storage_message(hwnd, &format!(
+                    "TrayPad could not save your note. Your edits are still open. You can copy them, or fix the storage problem and press Esc to retry.\n\n{err}"
+                ));
+                return 0;
+            }
             remember_window(hwnd);
             DefWindowProcW(hwnd, msg, w, l)
         }
@@ -257,7 +278,15 @@ pub fn run() {
     unsafe {
         let dir = appdata_dir();
         let font_px = core::load_zoom(&dir);
-        let text = core::load_text(&dir);
+        let text = match core::load_text(&dir) {
+            Ok(text) => text,
+            Err(err) => {
+                storage_message(null_mut(), &format!(
+                    "TrayPad could not read your note. It has not changed the file. Close the program that is using the note, or check the file, then open TrayPad again.\n\n{err}"
+                ));
+                return;
+            }
+        };
 
         let instance = GetModuleHandleW(null_mut());
         let class_name = wide("TrayPadWindow");
@@ -361,6 +390,7 @@ pub fn run() {
                 black_brush,
                 font_px,
                 dir,
+                last_saved: String::new(),
             });
         });
         layout_editor(hwnd, edit);
@@ -368,6 +398,8 @@ pub fn run() {
 
         let wide_text = wide(&text);
         SetWindowTextW(edit, wide_text.as_ptr());
+        let loaded = editor_text(edit);
+        with_state(|s| s.last_saved = loaded);
 
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);

@@ -23,17 +23,37 @@ pub fn zoom_by(current_px: i32, notches: i32) -> i32 {
     clamp_font_px(current_px + notches * ZOOM_STEP_PX)
 }
 
-/// Save the note text as UTF-8. Creates the directory when missing.
+/// Save UTF-8 without truncating the previous note on failure.
 pub fn save_text(dir: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     fs::create_dir_all(dir)?;
-    fs::write(dir.join(NOTE_FILE), text.as_bytes())
+    let target = dir.join(NOTE_FILE);
+    let (temp, mut file) = loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(".note-{}-{id}.tmp", std::process::id()));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => break (temp, file),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    };
+    let result = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| fs::rename(&temp, &target));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
 }
 
-/// Load the note text. A missing note reads as empty.
-pub fn load_text(dir: &Path) -> String {
-    match fs::read(dir.join(NOTE_FILE)) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-        Err(_) => String::new(),
+/// A missing note is distinct from a note that exists but cannot be read.
+pub fn load_text(dir: &Path) -> std::io::Result<String> {
+    match fs::read_to_string(dir.join(NOTE_FILE)) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(err),
     }
 }
 
@@ -85,14 +105,24 @@ mod tests {
     fn text_round_trips() {
         let dir = temp_dir("text");
         save_text(&dir, "hello\nwörld\n").unwrap();
-        assert_eq!(load_text(&dir), "hello\nwörld\n");
+        assert_eq!(load_text(&dir).unwrap(), "hello\nwörld\n");
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn missing_note_is_empty() {
         let dir = temp_dir("missing");
-        assert_eq!(load_text(&dir), "");
+        assert_eq!(load_text(&dir).unwrap(), "");
+    }
+
+    #[test]
+    fn invalid_utf8_is_not_first_run() {
+        let dir = temp_dir("invalid");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(NOTE_FILE), [0xff]).unwrap();
+        assert_eq!(load_text(&dir).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(dir.join(NOTE_FILE)).unwrap(), [0xff]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

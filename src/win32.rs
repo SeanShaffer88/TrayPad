@@ -155,6 +155,7 @@ extern "system" {
     pub fn GetMessageW(msg: *mut Msg, hwnd: HWND, min: u32, max: u32) -> BOOL;
     pub fn TranslateMessage(msg: *const Msg) -> BOOL;
     pub fn DispatchMessageW(msg: *const Msg) -> LRESULT;
+    pub fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, flags: u32) -> i32;
     pub fn DefWindowProcW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
     pub fn PostQuitMessage(code: i32);
     pub fn SetWindowTextW(hwnd: HWND, text: *const u16) -> BOOL;
