@@ -125,6 +125,7 @@ extern "system" {
     pub fn KillTimer(hwnd: HWND, id: usize) -> BOOL;
     pub fn SendMessageW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
     pub fn LoadCursorW(instance: HINSTANCE, name: *const u16) -> HCURSOR;
+    pub fn LoadIconW(instance: HINSTANCE, name: *const u16) -> *mut c_void;
     pub fn SetWindowLongPtrW(hwnd: HWND, index: i32, new: isize) -> isize;
     pub fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
     pub fn CallWindowProcW(

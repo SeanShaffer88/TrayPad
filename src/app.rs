@@ -160,13 +160,14 @@ pub fn run() {
         let instance = GetModuleHandleW(null_mut());
         let class_name = wide("TrayPadWindow");
         let black_brush = CreateSolidBrush(BLACK);
+        let app_icon = LoadIconW(instance, std::ptr::without_provenance(1));
         let class = WndClassW {
             style: 0,
             wnd_proc: Some(window_proc),
             cls_extra: 0,
             wnd_extra: 0,
             instance,
-            icon: null_mut(),
+            icon: app_icon,
             cursor: LoadCursorW(null_mut(), IDC_ARROW),
             background: black_brush,
             menu_name: null_mut(),
@@ -192,6 +193,9 @@ pub fn run() {
         if hwnd.is_null() {
             return;
         }
+        // Small icon for the title bar; the class icon covers the rest.
+        SendMessageW(hwnd, 0x0080, 0, app_icon as LPARAM);
+        SendMessageW(hwnd, 0x0080, 1, app_icon as LPARAM);
 
         // Dark title bar to match the black client area.
         let dark: i32 = 1;
