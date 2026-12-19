@@ -1,0 +1,35 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: cargo build --release
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force stage/TrayPad | Out-Null
+          Copy-Item target/release/traypad.exe stage/TrayPad/TrayPad.exe
+          Copy-Item README.md, LICENSE stage/TrayPad/
+          Compress-Archive -Path stage/TrayPad -DestinationPath "TrayPad-${{ github.ref_name }}.zip"
+      - name: Publish release asset
+        shell: pwsh
+        run: |
+          $zip = "TrayPad-${{ github.ref_name }}.zip"
+          gh release view "${{ github.ref_name }}" --json tagName 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create "${{ github.ref_name }}" $zip --title "TrayPad ${{ github.ref_name }}" --generate-notes
+          } else {
+            gh release upload "${{ github.ref_name }}" $zip --clobber
+          }
+        env:
+          GH_TOKEN: ${{ github.token }}
