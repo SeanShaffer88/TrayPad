@@ -6,6 +6,8 @@
 //! the TrayVault way.
 
 mod core;
+#[cfg(any(windows, test))]
+mod window_layout;
 
 #[cfg(windows)]
 mod app;

@@ -7,6 +7,7 @@ use std::ptr::null_mut;
 
 use crate::core;
 use crate::win32::*;
+use crate::window_layout::{self, Bounds};
 
 const BLACK: u32 = 0x0000_0000;
 const TEXT_COLOR: u32 = 0x00F5_F4F4; // #F4F4F5 as COLORREF (TrayVault dark text)
@@ -14,12 +15,14 @@ const SAVE_TIMER: usize = 1;
 const SAVE_DELAY_MS: u32 = 400;
 
 struct State {
+    window: HWND,
     edit: HWND,
     old_edit_proc: isize,
     font: HFONT,
     black_brush: HBRUSH,
     font_px: i32,
     dir: PathBuf,
+    last_saved: String,
 }
 
 thread_local! {
@@ -62,18 +65,41 @@ fn apply_font(px: i32) {
     }
 }
 
-fn save_now() {
-    let Some((edit, dir, font_px)) = with_state(|s| (s.edit, s.dir.clone(), s.font_px)) else {
-        return;
-    };
-    let text = unsafe {
+fn editor_text(edit: HWND) -> std::io::Result<String> {
+    unsafe {
+        // A zero result can also mean a valid empty note.
+        SetLastError(0);
         let len = GetWindowTextLengthW(edit);
-        let mut buf = vec![0u16; (len + 1) as usize];
-        let copied = GetWindowTextW(edit, buf.as_mut_ptr(), len + 1);
-        String::from_utf16_lossy(&buf[..copied as usize])
+        if len == 0 {
+            let err = std::io::Error::last_os_error();
+            return if err.raw_os_error() == Some(0) { Ok(String::new()) } else { Err(err) };
+        }
+        let capacity = len.checked_add(1).ok_or_else(|| std::io::Error::other("Note too large"))?;
+        let mut buf = vec![0u16; capacity as usize];
+        if GetWindowTextW(edit, buf.as_mut_ptr(), capacity) != len {
+            return Err(std::io::Error::other("Incomplete editor text"));
+        }
+        String::from_utf16(&buf[..len as usize])
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+    }
+}
+
+fn save_now() -> std::io::Result<()> {
+    let Some((edit, dir, last_saved)) = with_state(|s| (s.edit, s.dir.clone(), s.last_saved.clone())) else {
+        return Ok(());
     };
-    let _ = core::save_text(&dir, &text);
-    let _ = core::save_zoom(&dir, font_px);
+    let text = editor_text(edit)?;
+    if text != last_saved {
+        core::save_text(&dir, &text)?;
+        with_state(|s| s.last_saved = text);
+    }
+    Ok(())
+}
+
+fn storage_message(window: HWND, text: &str) {
+    let text = wide(text);
+    let title = wide("TrayPad");
+    unsafe { MessageBoxW(window, text.as_ptr(), title.as_ptr(), 0x10); }
 }
 
 unsafe extern "system" fn edit_proc(
@@ -82,13 +108,27 @@ unsafe extern "system" fn edit_proc(
     w: WPARAM,
     l: LPARAM,
 ) -> LRESULT {
+    if msg == WM_CHAR {
+        if w == 1 { // Ctrl+A is translated to ASCII SOH.
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
+        if w == VK_ESCAPE {
+            if let Some(window) = with_state(|s| s.window) {
+                PostMessageW(window, WM_CLOSE, 0, 0);
+            }
+            return 0;
+        }
+    }
     if msg == WM_MOUSEWHEEL && (w & 0xFFFF) & MK_CONTROL != 0 {
         let notches = ((w >> 16) as u16 as i16 as i32) / 120;
         if notches != 0 {
             let next = with_state(|s| core::zoom_by(s.font_px, notches));
             if let Some(next) = next {
                 apply_font(next);
-                save_now();
+                if let Some(dir) = with_state(|s| s.dir.clone()) {
+                    let _ = core::save_zoom(&dir, next);
+                }
             }
         }
         return 0;
@@ -101,6 +141,66 @@ unsafe extern "system" fn edit_proc(
     CallWindowProcW(proc_fn, hwnd, msg, w, l)
 }
 
+fn resize_margin(hwnd: HWND) -> (i32, i32) {
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as i32;
+    ((5 * dpi + 95) / 96, (13 * dpi + 95) / 96)
+}
+
+unsafe fn layout_editor(hwnd: HWND, edit: HWND) {
+    let (edge, top) = resize_margin(hwnd);
+    let mut rect = Rect::default();
+    if GetClientRect(hwnd, &mut rect) != 0 {
+        MoveWindow(edit, edge, top, (rect.right - 2 * edge).max(1),
+                   (rect.bottom - top - edge).max(1), 1);
+    }
+}
+
+unsafe fn hit_test(hwnd: HWND, point: LPARAM) -> LRESULT {
+    let mut rect = Rect::default();
+    if GetWindowRect(hwnd, &mut rect) == 0 {
+        return HTCLIENT;
+    }
+    // WM_NCHITTEST coordinates are signed, including left/upper monitors.
+    let x = point as u16 as i16 as i32 - rect.left;
+    let y = (point >> 16) as u16 as i16 as i32 - rect.top;
+    let (edge, top) = resize_margin(hwnd);
+    let left = x >= 0 && x < edge;
+    let right = x < rect.right - rect.left && x >= rect.right - rect.left - edge;
+    let bottom = y < rect.bottom - rect.top && y >= rect.bottom - rect.top - edge;
+    if y >= 0 && y < edge {
+        return if left { HTTOPLEFT } else if right { HTTOPRIGHT } else { HTTOP };
+    }
+    if bottom {
+        return if left { HTBOTTOMLEFT } else if right { HTBOTTOMRIGHT } else { HTBOTTOM };
+    }
+    if left { HTLEFT }
+    else if right { HTRIGHT }
+    else if y >= edge && y < top { HTCAPTION }
+    else { HTCLIENT }
+}
+
+unsafe fn remember_window(hwnd: HWND) {
+    let Some(dir) = with_state(|s| s.dir.clone()) else { return; };
+    let mut r = Rect::default();
+    if GetWindowRect(hwnd, &mut r) != 0 {
+        let _ = window_layout::save(&dir, Bounds { x: r.left, y: r.top,
+            width: r.right - r.left, height: r.bottom - r.top });
+    }
+}
+
+unsafe fn work_area(saved: Option<Bounds>) -> Option<Bounds> {
+    let anchor = saved.unwrap_or(Bounds { x: 0, y: 0, width: 1, height: 1 });
+    let r = Rect { left: anchor.x, top: anchor.y, right: anchor.x + anchor.width,
+                   bottom: anchor.y + anchor.height };
+    let monitor = MonitorFromRect(&r, if saved.is_some() { MONITOR_DEFAULT_TO_NEAREST } else { MONITOR_DEFAULT_TO_PRIMARY });
+    let mut i = MonitorInfo { size: std::mem::size_of::<MonitorInfo>() as u32, monitor: Rect::default(),
+                              work: Rect::default(), flags: 0 };
+    if monitor.is_null() || GetMonitorInfoW(monitor, &mut i) == 0 { return None; }
+    let width = i.work.right - i.work.left;
+    let height = i.work.bottom - i.work.top;
+    (width > 0 && height > 0).then_some(Bounds { x: i.work.left, y: i.work.top, width, height })
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     msg: u32,
@@ -108,11 +208,17 @@ unsafe extern "system" fn window_proc(
     l: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_NCCALCSIZE => 0, // Keep Win32 tracking, but give the full window to the black client.
+        WM_NCHITTEST => hit_test(hwnd, l),
+        WM_GETMINMAXINFO => {
+            let bounds = &mut *(l as *mut MinMaxInfo);
+            bounds.min_track.x = window_layout::MIN_WIDTH;
+            bounds.min_track.y = window_layout::MIN_HEIGHT;
+            0
+        }
         WM_SIZE => {
             if let Some(edit) = with_state(|s| s.edit) {
-                let mut rect = Rect::default();
-                GetClientRect(hwnd, &mut rect);
-                MoveWindow(edit, 0, 0, rect.right, rect.bottom, 1);
+                layout_editor(hwnd, edit);
             }
             0
         }
@@ -133,7 +239,7 @@ unsafe extern "system" fn window_proc(
         WM_TIMER => {
             if w == SAVE_TIMER {
                 KillTimer(hwnd, SAVE_TIMER);
-                save_now();
+                let _ = save_now();
             }
             0
         }
@@ -143,8 +249,27 @@ unsafe extern "system" fn window_proc(
             SetBkColor(dc, BLACK);
             with_state(|s| s.black_brush as LRESULT).unwrap_or(0)
         }
+        WM_KEYDOWN if w == VK_ESCAPE => {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            0
+        }
+        WM_EXITSIZEMOVE => {
+            remember_window(hwnd);
+            0
+        }
+        WM_CLOSE => {
+            // Flush before destruction while the edit control is still valid.
+            KillTimer(hwnd, SAVE_TIMER);
+            if let Err(err) = save_now() {
+                storage_message(hwnd, &format!(
+                    "TrayPad could not save your note. Your edits are still open. You can copy them, or fix the storage problem and press Esc to retry.\n\n{err}"
+                ));
+                return 0;
+            }
+            remember_window(hwnd);
+            DefWindowProcW(hwnd, msg, w, l)
+        }
         WM_DESTROY => {
-            save_now();
             PostQuitMessage(0);
             0
         }
@@ -153,23 +278,25 @@ unsafe extern "system" fn window_proc(
 }
 
 fn appdata_dir() -> PathBuf {
-    let name = wide("APPDATA");
-    let mut buf = vec![0u16; 512];
-    let len = unsafe {
-        GetEnvironmentVariableW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32)
-    };
-    if len == 0 {
-        return core::store_dir(&PathBuf::from("."));
+    if let Some(path) = std::env::var_os("APPDATA").filter(|value| !value.is_empty()) {
+        return core::store_dir(&PathBuf::from(path));
     }
-    let base = String::from_utf16_lossy(&buf[..len as usize]);
-    core::store_dir(&PathBuf::from(base))
+    core::store_dir(PathBuf::from(".").as_path())
 }
 
 pub fn run() {
     unsafe {
         let dir = appdata_dir();
         let font_px = core::load_zoom(&dir);
-        let text = core::load_text(&dir);
+        let text = match core::load_text(&dir) {
+            Ok(text) => text,
+            Err(err) => {
+                storage_message(null_mut(), &format!(
+                    "TrayPad could not read your note. It has not changed the file. Close the program that is using the note, or check the file, then open TrayPad again.\n\n{err}"
+                ));
+                return;
+            }
+        };
 
         let instance = GetModuleHandleW(null_mut());
         let class_name = wide("TrayPadWindow");
@@ -189,16 +316,19 @@ pub fn run() {
         };
         RegisterClassW(&class);
 
-        let title = wide("TrayPad");
+        let title = wide("TrayPad"); // Taskbar label and window identity, not visible chrome.
+        let remembered = window_layout::load(&dir);
+        let start = work_area(remembered).map(|work| window_layout::fit(remembered, work))
+            .unwrap_or(Bounds { x: 40, y: 40, width: 760, height: 540 });
         let hwnd = CreateWindowExW(
-            0,
+            WS_EX_APPWINDOW,
             class_name.as_ptr(),
             title.as_ptr(),
-            WS_OVERLAPPEDWINDOW,
-            0x8000_0000u32 as i32, // CW_USEDEFAULT
-            0x8000_0000u32 as i32,
-            760,
-            540,
+            WS_POPUP | WS_THICKFRAME,
+            start.x,
+            start.y,
+            start.width,
+            start.height,
             null_mut(),
             null_mut(),
             instance,
@@ -207,16 +337,15 @@ pub fn run() {
         if hwnd.is_null() {
             return;
         }
-        // Small icon for the title bar; the class icon covers the rest.
+        // The program still has a taskbar icon, despite having no title bar.
         SendMessageW(hwnd, 0x0080, 0, app_icon as LPARAM);
         SendMessageW(hwnd, 0x0080, 1, app_icon as LPARAM);
 
-        // Dark title bar to match the black client area.
-        let dark: i32 = 1;
+        let border = DWMWA_COLOR_NONE;
         DwmSetWindowAttribute(
             hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark as *const i32 as *const std::ffi::c_void,
+            DWMWA_BORDER_COLOR,
+            &border as *const u32 as *const std::ffi::c_void,
             4,
         );
 
@@ -264,18 +393,30 @@ pub fn run() {
 
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(State {
+                window: hwnd,
                 edit,
                 old_edit_proc: old_proc,
                 font: null_mut(),
                 black_brush,
                 font_px,
                 dir,
+                last_saved: String::new(),
             });
         });
+        layout_editor(hwnd, edit);
         apply_font(font_px);
 
         let wide_text = wide(&text);
-        SetWindowTextW(edit, wide_text.as_ptr());
+        // A Win32 string can end early (for example at an embedded NUL).
+        // Never allow a partial load to become the next autosave.
+        if SetWindowTextW(edit, wide_text.as_ptr()) == 0
+            || editor_text(edit).as_ref().ok() != Some(&text)
+        {
+            KillTimer(hwnd, SAVE_TIMER);
+            storage_message(hwnd, "TrayPad could not display the entire note. The file is unchanged.");
+            return;
+        }
+        with_state(|s| s.last_saved = text);
 
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);

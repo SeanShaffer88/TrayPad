@@ -6,6 +6,7 @@
 use std::ffi::c_void;
 
 pub type HWND = *mut c_void;
+pub type HMONITOR = *mut c_void;
 pub type HINSTANCE = *mut c_void;
 pub type HBRUSH = *mut c_void;
 pub type HDC = *mut c_void;
@@ -60,7 +61,28 @@ pub struct WndClassW {
     pub class_name: *const u16,
 }
 
-pub const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+#[repr(C)]
+pub struct MonitorInfo {
+    pub size: u32,
+    pub monitor: Rect,
+    pub work: Rect,
+    pub flags: u32,
+}
+
+#[repr(C)]
+pub struct MinMaxInfo {
+    pub reserved: Point,
+    pub max_size: Point,
+    pub max_position: Point,
+    pub min_track: Point,
+    pub max_track: Point,
+}
+
+pub const WS_POPUP: u32 = 0x8000_0000;
+pub const WS_THICKFRAME: u32 = 0x0004_0000;
+pub const WS_EX_APPWINDOW: u32 = 0x0004_0000;
+pub const MONITOR_DEFAULT_TO_PRIMARY: u32 = 1;
+pub const MONITOR_DEFAULT_TO_NEAREST: u32 = 2;
 pub const WS_CHILD: u32 = 0x4000_0000;
 pub const WS_VISIBLE: u32 = 0x1000_0000;
 pub const WS_VSCROLL: u32 = 0x0020_0000;
@@ -71,6 +93,25 @@ pub const ES_WANTRETURN: u32 = 0x1000;
 pub const ES_NOHIDESEL: u32 = 0x0100;
 
 pub const WM_DESTROY: u32 = 0x0002;
+pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_GETMINMAXINFO: u32 = 0x0024;
+pub const WM_NCCALCSIZE: u32 = 0x0083;
+pub const WM_NCHITTEST: u32 = 0x0084;
+pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_CHAR: u32 = 0x0102;
+pub const WM_EXITSIZEMOVE: u32 = 0x0232;
+pub const VK_ESCAPE: usize = 0x1B;
+pub const HTCLIENT: isize = 1;
+pub const HTCAPTION: isize = 2;
+pub const HTLEFT: isize = 10;
+pub const HTRIGHT: isize = 11;
+pub const HTTOP: isize = 12;
+pub const HTTOPLEFT: isize = 13;
+pub const HTTOPRIGHT: isize = 14;
+pub const HTBOTTOM: isize = 15;
+pub const HTBOTTOMLEFT: isize = 16;
+pub const HTBOTTOMRIGHT: isize = 17;
+pub const EM_SETSEL: u32 = 0x00B1;
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_SETFOCUS: u32 = 0x0007;
 pub const WM_COMMAND: u32 = 0x0111;
@@ -89,7 +130,8 @@ pub const SW_SHOW: i32 = 5;
 pub const GWLP_WNDPROC: i32 = -4;
 pub const IDC_ARROW: *const u16 = 32512 as *const u16;
 
-pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+pub const DWMWA_BORDER_COLOR: u32 = 34;
+pub const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 
 #[link(name = "user32")]
 extern "system" {
@@ -113,12 +155,18 @@ extern "system" {
     pub fn GetMessageW(msg: *mut Msg, hwnd: HWND, min: u32, max: u32) -> BOOL;
     pub fn TranslateMessage(msg: *const Msg) -> BOOL;
     pub fn DispatchMessageW(msg: *const Msg) -> LRESULT;
+    pub fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, flags: u32) -> i32;
     pub fn DefWindowProcW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
     pub fn PostQuitMessage(code: i32);
     pub fn SetWindowTextW(hwnd: HWND, text: *const u16) -> BOOL;
     pub fn GetWindowTextW(hwnd: HWND, text: *mut u16, max: i32) -> i32;
     pub fn GetWindowTextLengthW(hwnd: HWND) -> i32;
     pub fn SetFocus(hwnd: HWND) -> HWND;
+    pub fn PostMessageW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> BOOL;
+    pub fn GetWindowRect(hwnd: HWND, rect: *mut Rect) -> BOOL;
+    pub fn GetDpiForWindow(hwnd: HWND) -> u32;
+    pub fn MonitorFromRect(rect: *const Rect, flags: u32) -> HMONITOR;
+    pub fn GetMonitorInfoW(monitor: HMONITOR, info: *mut MonitorInfo) -> BOOL;
     pub fn GetClientRect(hwnd: HWND, rect: *mut Rect) -> BOOL;
     pub fn MoveWindow(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, repaint: BOOL) -> BOOL;
     pub fn SetTimer(hwnd: HWND, id: usize, ms: u32, proc: *mut c_void) -> usize;
@@ -163,6 +211,7 @@ extern "system" {
 
 #[link(name = "kernel32")]
 extern "system" {
+    pub fn SetLastError(code: u32);
     pub fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
     pub fn GetEnvironmentVariableW(
         name: *const u16,
