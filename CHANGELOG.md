@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.0.1] - 2026-12-19
+
+### Added
+- App icon, embedded in the exe and shown in the title bar and
+  taskbar.
+
+### Changed
+- None.
+
+### Deprecated
+- None.
+
+### Removed
+- None.
+
+### Fixed
+- The 1.0.0 exe did not open. It was linked with a forced local
+  route that mixed two C runtime starts. 1.0.1 is linked with the
+  clean llvm-mingw route for the gnullvm target.
+
+### Security
+- None.
+
 ## [1.0.0] - 2026-12-19
 
 ### Added
