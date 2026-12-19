@@ -39,30 +39,41 @@ fn make_font(px: i32) -> HFONT {
     }
 }
 
+// Win32 calls on our thread can synchronously re-enter either window
+// procedure. Never hold the RefCell borrow across a call into Windows.
 fn apply_font(px: i32) {
     let new_font = make_font(px);
-    with_state(|s| {
+    if new_font.is_null() {
+        return;
+    }
+    let state = with_state(|s| {
         s.font_px = px;
-        let old = s.font;
-        s.font = new_font;
-        unsafe {
-            SendMessageW(s.edit, WM_SETFONT, new_font as WPARAM, 1);
+        (s.edit, std::mem::replace(&mut s.font, new_font))
+    });
+    unsafe {
+        if let Some((edit, old)) = state {
+            SendMessageW(edit, WM_SETFONT, new_font as WPARAM, 1);
             if !old.is_null() {
                 DeleteObject(old);
             }
+        } else {
+            DeleteObject(new_font);
         }
-    });
+    }
 }
 
 fn save_now() {
-    with_state(|s| unsafe {
-        let len = GetWindowTextLengthW(s.edit);
+    let Some((edit, dir, font_px)) = with_state(|s| (s.edit, s.dir.clone(), s.font_px)) else {
+        return;
+    };
+    let text = unsafe {
+        let len = GetWindowTextLengthW(edit);
         let mut buf = vec![0u16; (len + 1) as usize];
-        GetWindowTextW(s.edit, buf.as_mut_ptr(), len + 1);
-        let text = String::from_utf16_lossy(&buf[..len as usize]);
-        let _ = core::save_text(&s.dir, &text);
-        let _ = core::save_zoom(&s.dir, s.font_px);
-    });
+        let copied = GetWindowTextW(edit, buf.as_mut_ptr(), len + 1);
+        String::from_utf16_lossy(&buf[..copied as usize])
+    };
+    let _ = core::save_text(&dir, &text);
+    let _ = core::save_zoom(&dir, font_px);
 }
 
 unsafe extern "system" fn edit_proc(
@@ -83,6 +94,9 @@ unsafe extern "system" fn edit_proc(
         return 0;
     }
     let old = with_state(|s| s.old_edit_proc).unwrap_or(0);
+    if old == 0 {
+        return DefWindowProcW(hwnd, msg, w, l);
+    }
     let proc_fn: WndProc = std::mem::transmute(old);
     CallWindowProcW(proc_fn, hwnd, msg, w, l)
 }
@@ -95,17 +109,17 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     match msg {
         WM_SIZE => {
-            with_state(|s| {
+            if let Some(edit) = with_state(|s| s.edit) {
                 let mut rect = Rect::default();
                 GetClientRect(hwnd, &mut rect);
-                MoveWindow(s.edit, 0, 0, rect.right, rect.bottom, 1);
-            });
+                MoveWindow(edit, 0, 0, rect.right, rect.bottom, 1);
+            }
             0
         }
         WM_SETFOCUS => {
-            with_state(|s| {
-                SetFocus(s.edit);
-            });
+            if let Some(edit) = with_state(|s| s.edit) {
+                SetFocus(edit);
+            }
             0
         }
         WM_COMMAND => {
