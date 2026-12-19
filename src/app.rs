@@ -65,12 +65,22 @@ fn apply_font(px: i32) {
     }
 }
 
-fn editor_text(edit: HWND) -> String {
+fn editor_text(edit: HWND) -> std::io::Result<String> {
     unsafe {
+        // A zero result can also mean a valid empty note.
+        SetLastError(0);
         let len = GetWindowTextLengthW(edit);
-        let mut buf = vec![0u16; (len + 1) as usize];
-        let copied = GetWindowTextW(edit, buf.as_mut_ptr(), len + 1);
-        String::from_utf16_lossy(&buf[..copied as usize])
+        if len == 0 {
+            let err = std::io::Error::last_os_error();
+            return if err.raw_os_error() == Some(0) { Ok(String::new()) } else { Err(err) };
+        }
+        let capacity = len.checked_add(1).ok_or_else(|| std::io::Error::other("Note too large"))?;
+        let mut buf = vec![0u16; capacity as usize];
+        if GetWindowTextW(edit, buf.as_mut_ptr(), capacity) != len {
+            return Err(std::io::Error::other("Incomplete editor text"));
+        }
+        String::from_utf16(&buf[..len as usize])
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
     }
 }
 
@@ -78,7 +88,7 @@ fn save_now() -> std::io::Result<()> {
     let Some((edit, dir, last_saved)) = with_state(|s| (s.edit, s.dir.clone(), s.last_saved.clone())) else {
         return Ok(());
     };
-    let text = editor_text(edit);
+    let text = editor_text(edit)?;
     if text != last_saved {
         core::save_text(&dir, &text)?;
         with_state(|s| s.last_saved = text);
@@ -397,9 +407,16 @@ pub fn run() {
         apply_font(font_px);
 
         let wide_text = wide(&text);
-        SetWindowTextW(edit, wide_text.as_ptr());
-        let loaded = editor_text(edit);
-        with_state(|s| s.last_saved = loaded);
+        // A Win32 string can end early (for example at an embedded NUL).
+        // Never allow a partial load to become the next autosave.
+        if SetWindowTextW(edit, wide_text.as_ptr()) == 0
+            || editor_text(edit).as_ref().ok() != Some(&text)
+        {
+            KillTimer(hwnd, SAVE_TIMER);
+            storage_message(hwnd, "TrayPad could not display the entire note. The file is unchanged.");
+            return;
+        }
+        with_state(|s| s.last_saved = text);
 
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);

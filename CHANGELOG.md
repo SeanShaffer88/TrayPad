@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.0] - Unreleased
+
+- Remove the native title bar and caption buttons. Drag the top strip to move and the edges to resize. Restore the last bounds within a current display.
+- Select all with Ctrl+A and save and close with Esc.
+- Refuse incomplete note loads, replace saved text only after writing a temporary file, and keep unsaved edits open when closing fails.
+
 ## [1.0.2] - 2026-12-19
 
 ### Fixed

@@ -33,13 +33,19 @@ pub fn save_text(dir: &Path, text: &str) -> std::io::Result<()> {
     let (temp, mut file) = loop {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let temp = dir.join(format!(".note-{}-{id}.tmp", std::process::id()));
-        match fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+        {
             Ok(file) => break (temp, file),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err),
         }
     };
-    let result = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
+    let result = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
     drop(file);
     let result = result.and_then(|()| fs::rename(&temp, &target));
     if result.is_err() {
@@ -120,9 +126,32 @@ mod tests {
         let dir = temp_dir("invalid");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(NOTE_FILE), [0xff]).unwrap();
-        assert_eq!(load_text(&dir).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(
+            load_text(&dir).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
         assert_eq!(fs::read(dir.join(NOTE_FILE)).unwrap(), [0xff]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_replace_preserves_note_and_allows_retry() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_dir("retry");
+        save_text(&dir, "original").unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(dir.join(NOTE_FILE))
+            .unwrap();
+        assert!(save_text(&dir, "new").is_err());
+        assert_eq!(load_text(&dir).unwrap(), "original");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        drop(lock);
+        save_text(&dir, "new").unwrap();
+        assert_eq!(load_text(&dir).unwrap(), "new");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -211,6 +211,7 @@ extern "system" {
 
 #[link(name = "kernel32")]
 extern "system" {
+    pub fn SetLastError(code: u32);
     pub fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
     pub fn GetEnvironmentVariableW(
         name: *const u16,

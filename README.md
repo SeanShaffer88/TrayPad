@@ -17,6 +17,11 @@ Built the TrayVault way: pure Rust, no third-party crates, raw Win32.
 The note, text size, and window placement are separate plain-text files
 (`notes.txt`, `zoom.txt`, and `window.txt`) in `%APPDATA%\TrayPad\`.
 
+If the note is locked or cannot be read in full, TrayPad shows an error
+and exits without replacing it. Fix the problem and open TrayPad again.
+If saving fails on close, the window stays open. Copy your edits or
+release the lock and press **Esc** again to retry.
+
 ## Build
 
 ```
