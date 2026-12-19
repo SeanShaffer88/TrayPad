@@ -1,35 +1,62 @@
-name: Release
-
+name: Stage TrayPad
+# This workflow stages bytes for qualification. It never publishes or rebuilds on tags.
 on:
-  push:
-    tags: ['v*']
-
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
 permissions:
-  contents: write
-
+  contents: read
 jobs:
-  release:
-    runs-on: windows-latest
+  windows-x64:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      CARGO_BUILD_JOBS: '2'
+      RUST_TOOLCHAIN: '1.100.1'
+      RUST_TARGET: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v4
-      - name: Build
-        run: cargo build --release
-      - name: Package
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Compile and test
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force stage/TrayPad | Out-Null
-          Copy-Item target/release/traypad.exe stage/TrayPad/TrayPad.exe
+          $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Directory |
+            Where-Object { ($_.Name -as [version]) -and (Test-Path (Join-Path $_.FullName 'x64\rc.exe')) } |
+            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!$sdk) { throw 'Windows resource compiler is required for the TrayPad icon.' }
+          $env:PATH = "$(Join-Path $sdk.FullName 'x64');$env:PATH"
+          rustup toolchain install "$env:RUST_TOOLCHAIN-x86_64-pc-windows-msvc" --profile minimal
+          if ($LASTEXITCODE) { throw 'Pinned Rust toolchain unavailable.' }
+          rustc "+$env:RUST_TOOLCHAIN" -Vv
+          Write-Host "Windows resource compiler SDK $($sdk.Name)"
+          cargo "+$env:RUST_TOOLCHAIN" test --locked --offline --target $env:RUST_TARGET
+          if ($LASTEXITCODE) { throw 'Unit tests failed.' }
+          cargo "+$env:RUST_TOOLCHAIN" build --release --locked --offline --target $env:RUST_TARGET
+          if ($LASTEXITCODE) { throw 'Release build failed.' }
+      - name: Stage ZIP and checksums
+        shell: pwsh
+        run: |
+          $version = (Get-Content Cargo.toml | Select-String '^version = "([0-9]+\.[0-9]+\.[0-9]+)"$').Matches[0].Groups[1].Value
+          if (!$version) { throw 'Version not found.' }
+          $sha = (git rev-parse HEAD).Trim()
+          New-Item -ItemType Directory -Force stage/TrayPad, artifacts | Out-Null
+          Copy-Item "target/$env:RUST_TARGET/release/traypad.exe" stage/TrayPad/TrayPad.exe
           Copy-Item README.md, LICENSE stage/TrayPad/
-          Compress-Archive -Path stage/TrayPad -DestinationPath "TrayPad-${{ github.ref_name }}.zip"
-      - name: Publish release asset
-        shell: pwsh
-        run: |
-          $zip = "TrayPad-${{ github.ref_name }}.zip"
-          gh release view "${{ github.ref_name }}" --json tagName 2>$null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create "${{ github.ref_name }}" $zip --title "TrayPad ${{ github.ref_name }}" --generate-notes
-          } else {
-            Write-Host "Release already exists; leaving its assets untouched."
-          }
-        env:
-          GH_TOKEN: ${{ github.token }}
+          $zip = "artifacts/TrayPad-v$version.zip"
+          Compress-Archive -Path stage/TrayPad -DestinationPath $zip
+          $canonicalZip = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$canonicalZip *TrayPad-v$version.zip" | Set-Content artifacts/SHA256SUMS
+          @{
+            source_revision = $sha
+            rust_toolchain = $env:RUST_TOOLCHAIN
+            target = $env:RUST_TARGET
+            zip_sha256 = $canonicalZip
+            exe_sha256 = (Get-FileHash stage/TrayPad/TrayPad.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          } | ConvertTo-Json | Set-Content artifacts/stage-proof.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: traypad-windows-x64-stage
+          path: artifacts/
+          if-no-files-found: error

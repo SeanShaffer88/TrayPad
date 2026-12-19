@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.2] - 2026-12-19
+
+### Fixed
+- TrayPad now opens without crashing when Windows calls back into the editor while the app applies its font. Both 1.0.0 and 1.0.1 were affected.
+- Saving, resizing, focusing, and zooming no longer hold a mutable state borrow when calling Windows.
+
 ## [1.0.1] - 2026-12-19
 
 ### Added
@@ -18,7 +24,8 @@
 ### Fixed
 - The 1.0.0 exe did not open. It was linked with a forced local
   route that mixed two C runtime starts. 1.0.1 is linked with the
-  clean llvm-mingw route for the gnullvm target.
+  clean llvm-mingw route for the gnullvm target. This build change did
+  not fix the separate Windows callback crash. See 1.0.2.
 
 ### Security
 - None.
