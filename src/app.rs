@@ -210,6 +210,9 @@ unsafe extern "system" fn window_proc(
     match msg {
         WM_NCCALCSIZE => 0, // Keep Win32 tracking, but give the full window to the black client.
         WM_NCHITTEST => hit_test(hwnd, l),
+        // The resize style is for tracking only. Do not let the system paint its frame.
+        WM_NCPAINT => 0,
+        WM_NCACTIVATE => DefWindowProcW(hwnd, msg, w, -1),
         WM_GETMINMAXINFO => {
             let bounds = &mut *(l as *mut MinMaxInfo);
             bounds.min_track.x = window_layout::MIN_WIDTH;
