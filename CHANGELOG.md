@@ -4,7 +4,7 @@
 
 - Prevent Windows from redrawing a light border when TrayPad loses or regains focus. Edge resizing remains available.
 
-## [1.1.0] - Unreleased
+## [1.1.0] - 2026-12-19
 
 - Remove the native title bar and caption buttons. Drag the top strip to move and the edges to resize. Restore the last bounds within a current display.
 - Select all with Ctrl+A and save and close with Esc.

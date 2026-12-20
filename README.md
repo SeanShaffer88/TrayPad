@@ -18,22 +18,39 @@ Built the TrayVault way: pure Rust, no third-party crates, raw Win32.
 - TrayPad restores the last window position and size. If a display is gone,
   it fits the window inside a current display.
 
-The note, text size, and window placement are separate plain-text files
-(`notes.txt`, `zoom.txt`, and `window.txt`) in `%APPDATA%\TrayPad\`.
+## Local data
+
+TrayPad stores these plain-text files in `%APPDATA%\TrayPad\`:
+
+| File | Contents |
+| --- | --- |
+| `notes.txt` | Your note, encoded as UTF-8. |
+| `zoom.txt` | The text size as an integer in pixels. The default is 20. |
+| `window.txt` | `traypad-window-v1` followed by x, y, width, and height in pixels. |
 
 If the note is locked or cannot be read in full, TrayPad shows an error
 and exits without replacing it. Fix the problem and open TrayPad again.
 If saving fails on close, the window stays open. Copy your edits or
 release the lock and press **Esc** again to retry.
 
-## Build
+## Build from source
 
+On 64-bit Windows, install Rust with the `x86_64-pc-windows-msvc` toolchain
+and Visual Studio Build Tools with **Desktop development with C++**.
+Open the x64 Developer Command Prompt so the linker and Windows SDK
+resource compiler (`rc.exe`) are on your path.
+
+```text
+cargo test --locked
+cargo build --release --locked
 ```
-cargo build --release
-```
 
-One small exe. No installer, no dependencies, no telemetry.
+With the MSVC toolchain selected as the default, the output is
+`target/release/traypad.exe`. The resource compiler embeds the app icon.
+TrayPad has no installer, third-party Rust crates, or telemetry.
 
-## License
+## Downloads and changes
 
-MIT
+- [GitHub releases](https://github.com/SeanShaffer88/TrayPad/releases)
+- [Changelog](CHANGELOG.md)
+- [MIT license](LICENSE)
