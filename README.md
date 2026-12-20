@@ -5,6 +5,10 @@ buttons, or status bar. Just text.
 
 Built the TrayVault way: pure Rust, no third-party crates, raw Win32.
 
+## Screenshot
+
+![TrayPad’s black, title-bar-free editor on Windows](docs/traypad-screenshot.jpg)
+
 ## Use
 
 - **Ctrl + A** selects all text. **Ctrl + scroll** changes the text size.
