@@ -81,8 +81,11 @@ pub struct MinMaxInfo {
 pub const WS_POPUP: u32 = 0x8000_0000;
 pub const WS_THICKFRAME: u32 = 0x0004_0000;
 pub const WS_EX_APPWINDOW: u32 = 0x0004_0000;
-pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
-pub const GWL_EXSTYLE: i32 = -20;
+pub const WM_SETICON: u32 = 0x0080;
+pub const ICON_SMALL: WPARAM = 0;
+pub const ICON_BIG: WPARAM = 1;
+pub const IMAGE_ICON: u32 = 1;
+pub const LR_SHARED: u32 = 0x0000_8000;
 pub const SW_HIDE: i32 = 0;
 pub const VK_CONTROL: i32 = 0x11;
 pub const MONITOR_DEFAULT_TO_PRIMARY: u32 = 1;
@@ -193,7 +196,9 @@ extern "system" {
     pub fn LoadCursorW(instance: HINSTANCE, name: *const u16) -> HCURSOR;
     pub fn LoadIconW(instance: HINSTANCE, name: *const u16) -> *mut c_void;
     pub fn SetWindowLongPtrW(hwnd: HWND, index: i32, new: isize) -> isize;
-    pub fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
+    pub fn LoadImageW(
+        instance: HINSTANCE, name: *const u16, image_type: u32, width: i32, height: i32, flags: u32,
+    ) -> *mut c_void;
     pub fn CallWindowProcW(
         prev: WndProc,
         hwnd: HWND,

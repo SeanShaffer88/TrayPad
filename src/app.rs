@@ -136,13 +136,6 @@ unsafe fn hide_editor(hwnd: HWND) {
 unsafe fn register_tray(hwnd: HWND, icon: *mut std::ffi::c_void) -> bool {
     let ready = tray::add(hwnd, icon);
     with_state(|s| s.tray_ready = ready);
-    let style = if ready { WS_EX_TOOLWINDOW } else { WS_EX_APPWINDOW };
-    if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) != style as isize {
-        let was_visible = IsWindowVisible(hwnd) != 0;
-        if was_visible { ShowWindow(hwnd, SW_HIDE); }
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
-        if was_visible { show_editor(hwnd); }
-    }
     ready
 }
 
@@ -384,6 +377,14 @@ pub fn run() {
         } else {
             icon
         };
+        let small_icon = LoadImageW(
+            instance, std::ptr::without_provenance(1), IMAGE_ICON, 16, 16, LR_SHARED,
+        );
+        let large_icon = LoadImageW(
+            instance, std::ptr::without_provenance(1), IMAGE_ICON, 32, 32, LR_SHARED,
+        );
+        let small_icon = if small_icon.is_null() { app_icon } else { small_icon };
+        let large_icon = if large_icon.is_null() { app_icon } else { large_icon };
         let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         let class = WndClassW {
             style: 0,
@@ -391,7 +392,7 @@ pub fn run() {
             cls_extra: 0,
             wnd_extra: 0,
             instance,
-            icon: app_icon,
+            icon: large_icon,
             cursor: LoadCursorW(null_mut(), IDC_ARROW),
             background: black_brush,
             menu_name: null_mut(),
@@ -404,7 +405,7 @@ pub fn run() {
         let start = work_area(remembered).map(|work| window_layout::fit(remembered, work))
             .unwrap_or(Bounds { x: 40, y: 40, width: 760, height: 540 });
         let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW,
+            WS_EX_APPWINDOW,
             class_name.as_ptr(),
             title.as_ptr(),
             WS_POPUP | WS_THICKFRAME,
@@ -420,9 +421,9 @@ pub fn run() {
         if hwnd.is_null() {
             return;
         }
-        // Keep the icon available for dialogs and for the shell-unavailable fallback.
-        SendMessageW(hwnd, 0x0080, 0, app_icon as LPARAM);
-        SendMessageW(hwnd, 0x0080, 1, app_icon as LPARAM);
+        // Shared icon handles remain valid for the life of the process.
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small_icon as LPARAM);
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG, large_icon as LPARAM);
 
         let border = DWMWA_COLOR_NONE;
         DwmSetWindowAttribute(

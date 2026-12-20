@@ -1,10 +1,38 @@
-//! Embed the app icon when a resource compiler is at hand.
-//! Uses only the standard library. When no resource compiler is
-//! found the build still succeeds, just without an embedded icon.
+//! Embed the icon using the Windows SDK or the target's resource compiler.
+//! Refuse a Windows build that would silently omit the icon.
 
 use std::env;
 use std::path::PathBuf;
 use std::process::Command;
+
+fn msvc_resource_compilers() -> Vec<PathBuf> {
+    let mut programs = vec![PathBuf::from("rc.exe")];
+    if let Some(root) = env::var_os("ProgramFiles(x86)") {
+        let bin = PathBuf::from(root).join("Windows Kits").join("10").join("bin");
+        if let Ok(children) = std::fs::read_dir(bin) {
+            let mut versions: Vec<_> = children
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let name = entry.file_name();
+                    let version: Vec<u32> = name
+                        .to_str()?
+                        .split('.')
+                        .map(str::parse::<u32>)
+                        .collect::<Result<_, _>>()
+                        .ok()?;
+                    if version.len() != 4 {
+                        return None;
+                    }
+                    let rc = entry.path().join("x64").join("rc.exe");
+                    rc.is_file().then_some((version, rc))
+                })
+                .collect();
+            versions.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+            programs.extend(versions.into_iter().map(|(_, rc)| rc));
+        }
+    }
+    programs
+}
 
 fn main() {
     println!("cargo:rerun-if-changed=traypad.rc");
@@ -16,20 +44,18 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let ok = if target.contains("msvc") {
         let res = out_dir.join("traypad.res");
-        Command::new("rc.exe")
-            .args(["/nologo", "/fo"])
-            .arg(&res)
-            .arg("traypad.rc")
-            .status()
-            .map(|s| {
-                if s.success() {
-                    println!("cargo:rustc-link-arg={}", res.display());
-                    true
-                } else {
-                    false
-                }
-            })
-            .unwrap_or(false)
+        let compiled = msvc_resource_compilers().iter().any(|compiler| {
+            Command::new(compiler)
+                .args(["/nologo", "/fo"])
+                .arg(&res)
+                .arg("traypad.rc")
+                .status()
+                .is_ok_and(|status| status.success())
+        });
+        if compiled {
+            println!("cargo:rustc-link-arg={}", res.display());
+        }
+        compiled
     } else {
         let obj = out_dir.join("traypad-res.o");
         let attempts: Vec<(String, Vec<String>)> = vec![
@@ -69,6 +95,6 @@ fn main() {
         done
     };
     if !ok {
-        println!("cargo:warning=TrayPad icon not embedded: no resource compiler found");
+        panic!("Could not embed the TrayPad icon. Install a Windows SDK resource compiler and retry.");
     }
 }

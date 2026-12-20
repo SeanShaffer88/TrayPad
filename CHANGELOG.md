@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+
+- Restore the taskbar button and embedded icon while the editor is visible. Tray-only startup and Esc still hide the editor without exiting.
+- Keep the existing tray controls, note safeguards, and window placement.
+
+
 ## [1.2.0] - 2026-12-19
 
 - Add a single-click notification-area toggle and remove the normal taskbar button.
