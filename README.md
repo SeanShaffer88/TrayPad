@@ -11,10 +11,13 @@ Built the TrayVault way: pure Rust, no third-party crates, raw Win32.
 
 ## Use
 
+- Click the notification-area icon once to show or hide TrayPad. Look under
+  the hidden-icons arrow if Windows puts it there. Right-click it to exit.
 - **Ctrl + A** selects all text. **Ctrl + scroll** changes the text size.
+  **Ctrl + 0** restores the default 20-pixel size.
 - Drag the narrow black strip at the top to move the window. Drag an outer
   edge or corner to resize it.
-- **Esc** saves and closes the window. Text also saves as you type.
+- **Esc** saves and hides the window. Text also saves as you type.
 - TrayPad restores the last window position and size. If a display is gone,
   it fits the window inside a current display.
 
@@ -47,7 +50,14 @@ cargo build --release --locked
 
 With the MSVC toolchain selected as the default, the output is
 `target/release/traypad.exe`. The resource compiler embeds the app icon.
-TrayPad has no installer, third-party Rust crates, or telemetry.
+TrayPad has no third-party Rust crates or telemetry.
+
+## Install or run without setup
+
+Run the AppWrap setup for a per-user install, or extract the standalone ZIP.
+Setup offers **Start TrayPad at login** as an unchecked shortcut option.
+When enabled, it starts TrayPad in the notification area without showing
+the editor. Removing the installation preserves your note and settings.
 
 ## Downloads and changes
 

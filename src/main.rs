@@ -13,6 +13,8 @@ mod window_layout;
 mod app;
 #[cfg(windows)]
 mod win32;
+#[cfg(windows)]
+mod tray;
 
 fn main() {
     #[cfg(windows)]

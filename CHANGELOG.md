@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## [1.2.0] - 2026-12-19
+
+- Add a single-click notification-area toggle and remove the normal taskbar button.
+- Save and hide the editor with Escape; exit through the notification-area menu.
+- Add Ctrl+0 to reset the saved text size.
+- Add an AppWrap per-user installer with optional, off-by-default login startup.
 
 - Prevent Windows from redrawing a light border when TrayPad loses or regains focus. Edge resizing remains available.
 

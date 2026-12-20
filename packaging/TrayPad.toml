@@ -1,0 +1,65 @@
+schema_version = 1
+
+[package]
+id = "traypad"
+name = "TrayPad"
+version = "1.2.0"
+publisher = "Sean Shaffer"
+description = "A bare AMOLED notepad for Windows."
+main_executable = "TrayPad.exe"
+
+[package.license]
+name = "MIT"
+file = "LICENSE"
+require_acceptance = false
+
+[install]
+default_scope = "per_user"
+default_dir = "{localappdata}/Programs/TrayPad"
+architectures = ["x64"]
+launch_after_install = true
+
+[[components]]
+id = "core"
+name = "TrayPad"
+required = true
+default = true
+
+[[files]]
+source = "TrayPad.exe"
+component = "core"
+destination = "{app}/TrayPad.exe"
+executable = true
+
+[[files]]
+source = "LICENSE"
+component = "core"
+destination = "{app}/LICENSE"
+
+[[install.shortcuts]]
+name = "TrayPad"
+target = "{app}/TrayPad.exe"
+location = "start_menu"
+default_enabled = true
+
+[[install.shortcuts]]
+name = "TrayPad Desktop"
+target = "{app}/TrayPad.exe"
+location = "desktop"
+default_enabled = true
+
+[[install.shortcuts]]
+name = "Start TrayPad at login"
+target = "{app}/TrayPad.exe"
+location = "startup"
+arguments = "--tray"
+default_enabled = false
+
+[[install.finish]]
+type = "run"
+target = "{app}/TrayPad.exe"
+arguments = []
+description = "Launch TrayPad"
+
+[security]
+trusted_public_keys = ["f482341f05d581aef50306a5481cb97e0bb30ce2f78024bba3d181a412660700"]

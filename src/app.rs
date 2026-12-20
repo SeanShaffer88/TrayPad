@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::ptr::null_mut;
 
-use crate::core;
+use crate::{core, tray};
 use crate::win32::*;
 use crate::window_layout::{self, Bounds};
 
@@ -23,6 +23,9 @@ struct State {
     font_px: i32,
     dir: PathBuf,
     last_saved: String,
+    tray_icon: *mut std::ffi::c_void,
+    tray_ready: bool,
+    taskbar_created: u32,
 }
 
 thread_local! {
@@ -102,12 +105,62 @@ fn storage_message(window: HWND, text: &str) {
     unsafe { MessageBoxW(window, text.as_ptr(), title.as_ptr(), 0x10); }
 }
 
+fn change_zoom(px: i32) {
+    apply_font(px);
+    if let Some(dir) = with_state(|s| s.dir.clone()) {
+        let _ = core::save_zoom(&dir, px);
+    }
+}
+
+unsafe fn show_editor(hwnd: HWND) {
+    ShowWindow(hwnd, SW_SHOW);
+    SetForegroundWindow(hwnd);
+    if let Some(edit) = with_state(|s| s.edit) { SetFocus(edit); }
+}
+
+unsafe fn hide_editor(hwnd: HWND) {
+    if !with_state(|s| s.tray_ready).unwrap_or(false) {
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        return;
+    }
+    if let Err(err) = save_now() {
+        show_editor(hwnd);
+        storage_message(hwnd, &format!("TrayPad could not save your note. Your edits are still open.\n\n{err}"));
+        return;
+    }
+    KillTimer(hwnd, SAVE_TIMER);
+    remember_window(hwnd);
+    ShowWindow(hwnd, SW_HIDE);
+}
+
+unsafe fn register_tray(hwnd: HWND, icon: *mut std::ffi::c_void) -> bool {
+    let ready = tray::add(hwnd, icon);
+    with_state(|s| s.tray_ready = ready);
+    let style = if ready { WS_EX_TOOLWINDOW } else { WS_EX_APPWINDOW };
+    if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) != style as isize {
+        let was_visible = IsWindowVisible(hwnd) != 0;
+        if was_visible { ShowWindow(hwnd, SW_HIDE); }
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style as isize);
+        if was_visible { show_editor(hwnd); }
+    }
+    ready
+}
+
+unsafe fn reset_zoom_key(msg: u32, key: WPARAM) -> bool {
+    msg == WM_KEYDOWN && matches!(key, 0x30 | 0x60)
+        && GetKeyState(VK_CONTROL) < 0 && GetKeyState(0x12) >= 0
+}
+
 unsafe extern "system" fn edit_proc(
     hwnd: HWND,
     msg: u32,
     w: WPARAM,
     l: LPARAM,
 ) -> LRESULT {
+    if reset_zoom_key(msg, w) {
+        change_zoom(core::DEFAULT_FONT_PX);
+        return 0;
+    }
     if msg == WM_CHAR {
         if w == 1 { // Ctrl+A is translated to ASCII SOH.
             SendMessageW(hwnd, EM_SETSEL, 0, -1);
@@ -115,7 +168,7 @@ unsafe extern "system" fn edit_proc(
         }
         if w == VK_ESCAPE {
             if let Some(window) = with_state(|s| s.window) {
-                PostMessageW(window, WM_CLOSE, 0, 0);
+                hide_editor(window);
             }
             return 0;
         }
@@ -125,10 +178,7 @@ unsafe extern "system" fn edit_proc(
         if notches != 0 {
             let next = with_state(|s| core::zoom_by(s.font_px, notches));
             if let Some(next) = next {
-                apply_font(next);
-                if let Some(dir) = with_state(|s| s.dir.clone()) {
-                    let _ = core::save_zoom(&dir, next);
-                }
+                change_zoom(next);
             }
         }
         return 0;
@@ -207,7 +257,21 @@ unsafe extern "system" fn window_proc(
     w: WPARAM,
     l: LPARAM,
 ) -> LRESULT {
+    if msg != 0 && with_state(|s| s.taskbar_created == msg).unwrap_or(false) {
+        if let Some(icon) = with_state(|s| s.tray_icon) {
+            if !register_tray(hwnd, icon) { show_editor(hwnd); }
+        }
+        return 0;
+    }
     match msg {
+        tray::SHOW => { show_editor(hwnd); 0 }
+        tray::CALLBACK => {
+            tray::event(hwnd, w, l, || {
+                if IsWindowVisible(hwnd) == 0 { show_editor(hwnd); }
+                else { hide_editor(hwnd); }
+            });
+            0
+        }
         WM_NCCALCSIZE => 0, // Keep Win32 tracking, but give the full window to the black client.
         WM_NCHITTEST => hit_test(hwnd, l),
         // The resize style is for tracking only. Do not let the system paint its frame.
@@ -253,7 +317,7 @@ unsafe extern "system" fn window_proc(
             with_state(|s| s.black_brush as LRESULT).unwrap_or(0)
         }
         WM_KEYDOWN if w == VK_ESCAPE => {
-            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            hide_editor(hwnd);
             0
         }
         WM_EXITSIZEMOVE => {
@@ -273,6 +337,7 @@ unsafe extern "system" fn window_proc(
             DefWindowProcW(hwnd, msg, w, l)
         }
         WM_DESTROY => {
+            tray::remove(hwnd);
             PostQuitMessage(0);
             0
         }
@@ -289,6 +354,16 @@ fn appdata_dir() -> PathBuf {
 
 pub fn run() {
     unsafe {
+        let class_name = wide("TrayPadWindow");
+        let tray_only = std::env::args_os().skip(1).any(|arg| arg == "--tray");
+        let _instance = match tray::Instance::acquire(&class_name, !tray_only) {
+            Ok(Some(instance)) => instance,
+            Ok(None) => return,
+            Err(err) => {
+                storage_message(null_mut(), &format!("TrayPad could not start.\n\n{err}"));
+                return;
+            }
+        };
         let dir = appdata_dir();
         let font_px = core::load_zoom(&dir);
         let text = match core::load_text(&dir) {
@@ -302,9 +377,14 @@ pub fn run() {
         };
 
         let instance = GetModuleHandleW(null_mut());
-        let class_name = wide("TrayPadWindow");
         let black_brush = CreateSolidBrush(BLACK);
-        let app_icon = LoadIconW(instance, std::ptr::without_provenance(1));
+        let icon = LoadIconW(instance, std::ptr::without_provenance(1));
+        let app_icon = if icon.is_null() {
+            LoadIconW(null_mut(), std::ptr::without_provenance(32512))
+        } else {
+            icon
+        };
+        let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         let class = WndClassW {
             style: 0,
             wnd_proc: Some(window_proc),
@@ -324,7 +404,7 @@ pub fn run() {
         let start = work_area(remembered).map(|work| window_layout::fit(remembered, work))
             .unwrap_or(Bounds { x: 40, y: 40, width: 760, height: 540 });
         let hwnd = CreateWindowExW(
-            WS_EX_APPWINDOW,
+            WS_EX_TOOLWINDOW,
             class_name.as_ptr(),
             title.as_ptr(),
             WS_POPUP | WS_THICKFRAME,
@@ -340,7 +420,7 @@ pub fn run() {
         if hwnd.is_null() {
             return;
         }
-        // The program still has a taskbar icon, despite having no title bar.
+        // Keep the icon available for dialogs and for the shell-unavailable fallback.
         SendMessageW(hwnd, 0x0080, 0, app_icon as LPARAM);
         SendMessageW(hwnd, 0x0080, 1, app_icon as LPARAM);
 
@@ -404,6 +484,9 @@ pub fn run() {
                 font_px,
                 dir,
                 last_saved: String::new(),
+                tray_icon: app_icon,
+                tray_ready: false,
+                taskbar_created,
             });
         });
         layout_editor(hwnd, edit);
@@ -421,9 +504,11 @@ pub fn run() {
         }
         with_state(|s| s.last_saved = text);
 
-        ShowWindow(hwnd, SW_SHOW);
-        UpdateWindow(hwnd);
-        SetFocus(edit);
+        let ready = register_tray(hwnd, app_icon);
+        if !tray_only || !ready {
+            show_editor(hwnd);
+            UpdateWindow(hwnd);
+        }
 
         let mut msg = Msg {
             hwnd: null_mut(),
@@ -439,7 +524,12 @@ pub fn run() {
             if got <= 0 {
                 break;
             }
-            TranslateMessage(&msg);
+            // Do not translate Ctrl+0 into an editor character.
+            if !reset_zoom_key(msg.message, msg.w_param)
+                || !with_state(|s| msg.hwnd == s.edit).unwrap_or(false)
+            {
+                TranslateMessage(&msg);
+            }
             DispatchMessageW(&msg);
         }
     }

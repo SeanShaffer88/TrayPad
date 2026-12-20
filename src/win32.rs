@@ -81,6 +81,10 @@ pub struct MinMaxInfo {
 pub const WS_POPUP: u32 = 0x8000_0000;
 pub const WS_THICKFRAME: u32 = 0x0004_0000;
 pub const WS_EX_APPWINDOW: u32 = 0x0004_0000;
+pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+pub const GWL_EXSTYLE: i32 = -20;
+pub const SW_HIDE: i32 = 0;
+pub const VK_CONTROL: i32 = 0x11;
 pub const MONITOR_DEFAULT_TO_PRIMARY: u32 = 1;
 pub const MONITOR_DEFAULT_TO_NEAREST: u32 = 2;
 pub const WS_CHILD: u32 = 0x4000_0000;
@@ -154,6 +158,18 @@ extern "system" {
     ) -> HWND;
     pub fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL;
     pub fn UpdateWindow(hwnd: HWND) -> BOOL;
+    pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
+    pub fn SetForegroundWindow(hwnd: HWND) -> BOOL;
+    pub fn FindWindowW(class_name: *const u16, window_name: *const u16) -> HWND;
+    pub fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
+    pub fn AllowSetForegroundWindow(pid: u32) -> BOOL;
+    pub fn RegisterWindowMessageW(name: *const u16) -> u32;
+    pub fn GetKeyState(key: i32) -> i16;
+    pub fn GetCursorPos(point: *mut Point) -> BOOL;
+    pub fn CreatePopupMenu() -> *mut c_void;
+    pub fn DestroyMenu(menu: *mut c_void) -> BOOL;
+    pub fn AppendMenuW(menu: *mut c_void, flags: u32, id: usize, text: *const u16) -> BOOL;
+    pub fn TrackPopupMenu(menu: *mut c_void, flags: u32, x: i32, y: i32, reserved: i32, owner: HWND, rect: *mut Rect) -> i32;
     pub fn GetMessageW(msg: *mut Msg, hwnd: HWND, min: u32, max: u32) -> BOOL;
     pub fn TranslateMessage(msg: *const Msg) -> BOOL;
     pub fn DispatchMessageW(msg: *const Msg) -> LRESULT;
@@ -214,6 +230,8 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     pub fn SetLastError(code: u32);
+    pub fn CreateMutexW(attrs: *mut c_void, owner: BOOL, name: *const u16) -> *mut c_void;
+    pub fn CloseHandle(handle: *mut c_void) -> BOOL;
     pub fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
     pub fn GetEnvironmentVariableW(
         name: *const u16,
