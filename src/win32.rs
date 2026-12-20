@@ -6,7 +6,6 @@
 use std::ffi::c_void;
 
 pub type HWND = *mut c_void;
-pub type HMONITOR = *mut c_void;
 pub type HINSTANCE = *mut c_void;
 pub type HBRUSH = *mut c_void;
 pub type HDC = *mut c_void;
@@ -61,32 +60,25 @@ pub struct WndClassW {
     pub class_name: *const u16,
 }
 
-#[repr(C)]
-pub struct MonitorInfo {
-    pub size: u32,
-    pub monitor: Rect,
-    pub work: Rect,
-    pub flags: u32,
-}
+pub type HICON = *mut c_void;
 
 #[repr(C)]
-pub struct MinMaxInfo {
-    pub reserved: Point,
-    pub max_size: Point,
-    pub max_position: Point,
-    pub min_track: Point,
-    pub max_track: Point,
+pub struct WndClassExW {
+    pub cb_size: u32,
+    pub style: u32,
+    pub wnd_proc: Option<WndProc>,
+    pub cls_extra: i32,
+    pub wnd_extra: i32,
+    pub instance: HINSTANCE,
+    pub icon: HICON,
+    pub cursor: HCURSOR,
+    pub background: HBRUSH,
+    pub menu_name: *const u16,
+    pub class_name: *const u16,
+    pub icon_sm: HICON,
 }
 
-pub const WS_POPUP: u32 = 0x8000_0000;
-pub const WS_THICKFRAME: u32 = 0x0004_0000;
-pub const WS_EX_APPWINDOW: u32 = 0x0004_0000;
-pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
-pub const GWL_EXSTYLE: i32 = -20;
-pub const SW_HIDE: i32 = 0;
-pub const VK_CONTROL: i32 = 0x11;
-pub const MONITOR_DEFAULT_TO_PRIMARY: u32 = 1;
-pub const MONITOR_DEFAULT_TO_NEAREST: u32 = 2;
+pub const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 pub const WS_CHILD: u32 = 0x4000_0000;
 pub const WS_VISIBLE: u32 = 0x1000_0000;
 pub const WS_VSCROLL: u32 = 0x0020_0000;
@@ -97,27 +89,6 @@ pub const ES_WANTRETURN: u32 = 0x1000;
 pub const ES_NOHIDESEL: u32 = 0x0100;
 
 pub const WM_DESTROY: u32 = 0x0002;
-pub const WM_CLOSE: u32 = 0x0010;
-pub const WM_GETMINMAXINFO: u32 = 0x0024;
-pub const WM_NCCALCSIZE: u32 = 0x0083;
-pub const WM_NCHITTEST: u32 = 0x0084;
-pub const WM_NCPAINT: u32 = 0x0085;
-pub const WM_NCACTIVATE: u32 = 0x0086;
-pub const WM_KEYDOWN: u32 = 0x0100;
-pub const WM_CHAR: u32 = 0x0102;
-pub const WM_EXITSIZEMOVE: u32 = 0x0232;
-pub const VK_ESCAPE: usize = 0x1B;
-pub const HTCLIENT: isize = 1;
-pub const HTCAPTION: isize = 2;
-pub const HTLEFT: isize = 10;
-pub const HTRIGHT: isize = 11;
-pub const HTTOP: isize = 12;
-pub const HTTOPLEFT: isize = 13;
-pub const HTTOPRIGHT: isize = 14;
-pub const HTBOTTOM: isize = 15;
-pub const HTBOTTOMLEFT: isize = 16;
-pub const HTBOTTOMRIGHT: isize = 17;
-pub const EM_SETSEL: u32 = 0x00B1;
 pub const WM_SIZE: u32 = 0x0005;
 pub const WM_SETFOCUS: u32 = 0x0007;
 pub const WM_COMMAND: u32 = 0x0111;
@@ -132,16 +103,35 @@ pub const MK_CONTROL: usize = 0x0008;
 pub const EC_LEFTMARGIN: u32 = 0x0001;
 pub const EC_RIGHTMARGIN: u32 = 0x0002;
 
+pub const WM_SETICON: u32 = 0x0080;
+pub const ICON_SMALL: WPARAM = 0;
+pub const ICON_BIG: WPARAM = 1;
+pub const IMAGE_ICON: u32 = 1;
+pub const LR_DEFAULTCOLOR: u32 = 0x0000;
+pub const LR_SHARED: u32 = 0x8000;
+/// Taskbar button style. Must be set; WS_EX_TOOLWINDOW (0x0000_0080)
+/// must NOT be set, or Windows hides the window from the taskbar.
+pub const WS_EX_APPWINDOW: u32 = 0x0004_0000;
+pub const IDI_APP_ICON: *const u16 = 1 as *const u16;
+
 pub const SW_SHOW: i32 = 5;
 pub const GWLP_WNDPROC: i32 = -4;
 pub const IDC_ARROW: *const u16 = 32512 as *const u16;
 
-pub const DWMWA_BORDER_COLOR: u32 = 34;
-pub const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 
 #[link(name = "user32")]
 extern "system" {
     pub fn RegisterClassW(class: *const WndClassW) -> u16;
+    pub fn RegisterClassExW(class: *const WndClassExW) -> u16;
+    pub fn LoadImageW(
+        instance: HINSTANCE,
+        name: *const u16,
+        image_type: u32,
+        cx: i32,
+        cy: i32,
+        load: u32,
+    ) -> *mut c_void;
     pub fn CreateWindowExW(
         ex_style: u32,
         class_name: *const u16,
@@ -158,33 +148,15 @@ extern "system" {
     ) -> HWND;
     pub fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL;
     pub fn UpdateWindow(hwnd: HWND) -> BOOL;
-    pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
-    pub fn SetForegroundWindow(hwnd: HWND) -> BOOL;
-    pub fn FindWindowW(class_name: *const u16, window_name: *const u16) -> HWND;
-    pub fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;
-    pub fn AllowSetForegroundWindow(pid: u32) -> BOOL;
-    pub fn RegisterWindowMessageW(name: *const u16) -> u32;
-    pub fn GetKeyState(key: i32) -> i16;
-    pub fn GetCursorPos(point: *mut Point) -> BOOL;
-    pub fn CreatePopupMenu() -> *mut c_void;
-    pub fn DestroyMenu(menu: *mut c_void) -> BOOL;
-    pub fn AppendMenuW(menu: *mut c_void, flags: u32, id: usize, text: *const u16) -> BOOL;
-    pub fn TrackPopupMenu(menu: *mut c_void, flags: u32, x: i32, y: i32, reserved: i32, owner: HWND, rect: *mut Rect) -> i32;
     pub fn GetMessageW(msg: *mut Msg, hwnd: HWND, min: u32, max: u32) -> BOOL;
     pub fn TranslateMessage(msg: *const Msg) -> BOOL;
     pub fn DispatchMessageW(msg: *const Msg) -> LRESULT;
-    pub fn MessageBoxW(hwnd: HWND, text: *const u16, caption: *const u16, flags: u32) -> i32;
     pub fn DefWindowProcW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
     pub fn PostQuitMessage(code: i32);
     pub fn SetWindowTextW(hwnd: HWND, text: *const u16) -> BOOL;
     pub fn GetWindowTextW(hwnd: HWND, text: *mut u16, max: i32) -> i32;
     pub fn GetWindowTextLengthW(hwnd: HWND) -> i32;
     pub fn SetFocus(hwnd: HWND) -> HWND;
-    pub fn PostMessageW(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> BOOL;
-    pub fn GetWindowRect(hwnd: HWND, rect: *mut Rect) -> BOOL;
-    pub fn GetDpiForWindow(hwnd: HWND) -> u32;
-    pub fn MonitorFromRect(rect: *const Rect, flags: u32) -> HMONITOR;
-    pub fn GetMonitorInfoW(monitor: HMONITOR, info: *mut MonitorInfo) -> BOOL;
     pub fn GetClientRect(hwnd: HWND, rect: *mut Rect) -> BOOL;
     pub fn MoveWindow(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, repaint: BOOL) -> BOOL;
     pub fn SetTimer(hwnd: HWND, id: usize, ms: u32, proc: *mut c_void) -> usize;
@@ -229,9 +201,6 @@ extern "system" {
 
 #[link(name = "kernel32")]
 extern "system" {
-    pub fn SetLastError(code: u32);
-    pub fn CreateMutexW(attrs: *mut c_void, owner: BOOL, name: *const u16) -> *mut c_void;
-    pub fn CloseHandle(handle: *mut c_void) -> BOOL;
     pub fn GetModuleHandleW(name: *const u16) -> HINSTANCE;
     pub fn GetEnvironmentVariableW(
         name: *const u16,
