@@ -371,22 +371,23 @@ pub fn run() {
 
         let instance = GetModuleHandleW(null_mut());
         let black_brush = CreateSolidBrush(BLACK);
-        let icon = LoadIconW(instance, std::ptr::without_provenance(1));
+        let icon = LoadIconW(instance, IDI_APP_ICON);
         let app_icon = if icon.is_null() {
             LoadIconW(null_mut(), std::ptr::without_provenance(32512))
         } else {
             icon
         };
         let small_icon = LoadImageW(
-            instance, std::ptr::without_provenance(1), IMAGE_ICON, 16, 16, LR_SHARED,
+            instance, IDI_APP_ICON, IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR | LR_SHARED,
         );
         let large_icon = LoadImageW(
-            instance, std::ptr::without_provenance(1), IMAGE_ICON, 32, 32, LR_SHARED,
+            instance, IDI_APP_ICON, IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR | LR_SHARED,
         );
         let small_icon = if small_icon.is_null() { app_icon } else { small_icon };
         let large_icon = if large_icon.is_null() { app_icon } else { large_icon };
         let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
-        let class = WndClassW {
+        let class = WndClassExW {
+            cb_size: std::mem::size_of::<WndClassExW>() as u32,
             style: 0,
             wnd_proc: Some(window_proc),
             cls_extra: 0,
@@ -397,8 +398,9 @@ pub fn run() {
             background: black_brush,
             menu_name: null_mut(),
             class_name: class_name.as_ptr(),
+            icon_sm: small_icon,
         };
-        RegisterClassW(&class);
+        RegisterClassExW(&class);
 
         let title = wide("TrayPad"); // Taskbar label and window identity, not visible chrome.
         let remembered = window_layout::load(&dir);
