@@ -1,28 +1,31 @@
 # Changelog
 
-## [1.0.2] - 2026-12-20
+## 1.2.1
 
-### Added
-- None.
+- Restore the taskbar button and embedded icon while the editor is visible. Tray-only startup and Esc still hide the editor without exiting.
+- Keep the existing tray controls, note safeguards, and window placement.
 
-### Changed
-- None.
 
-### Deprecated
-- None.
+## [1.2.0] - 2026-12-19
 
-### Removed
-- None.
+- Add a single-click notification-area toggle and remove the normal taskbar button.
+- Save and hide the editor with Escape; exit through the notification-area menu.
+- Add Ctrl+0 to reset the saved text size.
+- Add an AppWrap per-user installer with optional, off-by-default login startup.
+
+- Prevent Windows from redrawing a light border when TrayPad loses or regains focus. Edge resizing remains available.
+
+## [1.1.0] - 2026-12-19
+
+- Remove the native title bar and caption buttons. Drag the top strip to move and the edges to resize. Restore the last bounds within a current display.
+- Select all with Ctrl+A and save and close with Esc.
+- Refuse incomplete note loads, replace saved text only after writing a temporary file, and keep unsaved edits open when closing fails.
+
+## [1.0.2] - 2026-12-19
 
 ### Fixed
-- Taskbar icon was missing or generic. The window now loads the
-  embedded icon with LoadImageW at 32 px and 16 px, sets it as
-  WNDCLASSEXW hIcon and hIconSm, sends WM_SETICON ICON_BIG and
-  ICON_SMALL after create, and uses WS_EX_APPWINDOW so the taskbar
-  button shows the icon.
-
-### Security
-- None.
+- TrayPad now opens without crashing when Windows calls back into the editor while the app applies its font. Both 1.0.0 and 1.0.1 were affected.
+- Saving, resizing, focusing, and zooming no longer hold a mutable state borrow when calling Windows.
 
 ## [1.0.1] - 2026-12-19
 
@@ -42,7 +45,8 @@
 ### Fixed
 - The 1.0.0 exe did not open. It was linked with a forced local
   route that mixed two C runtime starts. 1.0.1 is linked with the
-  clean llvm-mingw route for the gnullvm target.
+  clean llvm-mingw route for the gnullvm target. This build change did
+  not fix the separate Windows callback crash. See 1.0.2.
 
 ### Security
 - None.

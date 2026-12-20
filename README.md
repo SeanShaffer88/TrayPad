@@ -13,6 +13,8 @@ Built the TrayVault way: pure Rust, no third-party crates, raw Win32.
 
 - Click the notification-area icon once to show or hide TrayPad. Look under
   the hidden-icons arrow if Windows puts it there. Right-click it to exit.
+- The taskbar button appears while the editor is visible. It disappears when
+  the editor is hidden in the notification area.
 - **Ctrl + A** selects all text. **Ctrl + scroll** changes the text size.
   **Ctrl + 0** restores the default 20-pixel size.
 - Drag the narrow black strip at the top to move the window. Drag an outer
