@@ -1,25 +1,28 @@
 # Changelog
 
-## [1.2.0] - 2026-12-19
+## [1.0.2] - 2026-12-20
 
-- Add a single-click notification-area toggle and remove the normal taskbar button.
-- Save and hide the editor with Escape; exit through the notification-area menu.
-- Add Ctrl+0 to reset the saved text size.
-- Add an AppWrap per-user installer with optional, off-by-default login startup.
+### Added
+- None.
 
-- Prevent Windows from redrawing a light border when TrayPad loses or regains focus. Edge resizing remains available.
+### Changed
+- None.
 
-## [1.1.0] - 2026-12-19
+### Deprecated
+- None.
 
-- Remove the native title bar and caption buttons. Drag the top strip to move and the edges to resize. Restore the last bounds within a current display.
-- Select all with Ctrl+A and save and close with Esc.
-- Refuse incomplete note loads, replace saved text only after writing a temporary file, and keep unsaved edits open when closing fails.
-
-## [1.0.2] - 2026-12-19
+### Removed
+- None.
 
 ### Fixed
-- TrayPad now opens without crashing when Windows calls back into the editor while the app applies its font. Both 1.0.0 and 1.0.1 were affected.
-- Saving, resizing, focusing, and zooming no longer hold a mutable state borrow when calling Windows.
+- Taskbar icon was missing or generic. The window now loads the
+  embedded icon with LoadImageW at 32 px and 16 px, sets it as
+  WNDCLASSEXW hIcon and hIconSm, sends WM_SETICON ICON_BIG and
+  ICON_SMALL after create, and uses WS_EX_APPWINDOW so the taskbar
+  button shows the icon.
+
+### Security
+- None.
 
 ## [1.0.1] - 2026-12-19
 
@@ -39,8 +42,7 @@
 ### Fixed
 - The 1.0.0 exe did not open. It was linked with a forced local
   route that mixed two C runtime starts. 1.0.1 is linked with the
-  clean llvm-mingw route for the gnullvm target. This build change did
-  not fix the separate Windows callback crash. See 1.0.2.
+  clean llvm-mingw route for the gnullvm target.
 
 ### Security
 - None.
