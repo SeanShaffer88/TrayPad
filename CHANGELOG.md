@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.2
+
+- Let the taskbar button minimize and restore the frameless editor. Keep
+  tray show/hide separate and preserve the last normal window position.
+
 ## 1.2.1
 
 - Restore the taskbar button and embedded icon while the editor is visible. Tray-only startup and Esc still hide the editor without exiting.

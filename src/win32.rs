@@ -80,6 +80,8 @@ pub struct MinMaxInfo {
 
 pub const WS_POPUP: u32 = 0x8000_0000;
 pub const WS_THICKFRAME: u32 = 0x0004_0000;
+pub const WS_SYSMENU: u32 = 0x0008_0000;
+pub const WS_MINIMIZEBOX: u32 = 0x0002_0000;
 pub const WS_EX_APPWINDOW: u32 = 0x0004_0000;
 pub const WM_SETICON: u32 = 0x0080;
 pub const ICON_SMALL: WPARAM = 0;
@@ -122,6 +124,8 @@ pub const HTBOTTOMLEFT: isize = 16;
 pub const HTBOTTOMRIGHT: isize = 17;
 pub const EM_SETSEL: u32 = 0x00B1;
 pub const WM_SIZE: u32 = 0x0005;
+pub const SIZE_MINIMIZED: WPARAM = 1;
+pub const WM_WINDOWPOSCHANGED: u32 = 0x0047;
 pub const WM_SETFOCUS: u32 = 0x0007;
 pub const WM_COMMAND: u32 = 0x0111;
 pub const WM_TIMER: u32 = 0x0113;
@@ -136,6 +140,7 @@ pub const EC_LEFTMARGIN: u32 = 0x0001;
 pub const EC_RIGHTMARGIN: u32 = 0x0002;
 
 pub const SW_SHOW: i32 = 5;
+pub const SW_RESTORE: i32 = 9;
 pub const GWLP_WNDPROC: i32 = -4;
 pub const IDC_ARROW: *const u16 = 32512 as *const u16;
 
@@ -162,6 +167,7 @@ extern "system" {
     pub fn ShowWindow(hwnd: HWND, cmd: i32) -> BOOL;
     pub fn UpdateWindow(hwnd: HWND) -> BOOL;
     pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
+    pub fn IsIconic(hwnd: HWND) -> BOOL;
     pub fn SetForegroundWindow(hwnd: HWND) -> BOOL;
     pub fn FindWindowW(class_name: *const u16, window_name: *const u16) -> HWND;
     pub fn GetWindowThreadProcessId(hwnd: HWND, pid: *mut u32) -> u32;

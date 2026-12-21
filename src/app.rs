@@ -26,6 +26,7 @@ struct State {
     tray_icon: *mut std::ffi::c_void,
     tray_ready: bool,
     taskbar_created: u32,
+    normal_bounds: Bounds,
 }
 
 thread_local! {
@@ -113,7 +114,7 @@ fn change_zoom(px: i32) {
 }
 
 unsafe fn show_editor(hwnd: HWND) {
-    ShowWindow(hwnd, SW_SHOW);
+    ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
     SetForegroundWindow(hwnd);
     if let Some(edit) = with_state(|s| s.edit) { SetFocus(edit); }
 }
@@ -222,12 +223,25 @@ unsafe fn hit_test(hwnd: HWND, point: LPARAM) -> LRESULT {
     else { HTCLIENT }
 }
 
-unsafe fn remember_window(hwnd: HWND) {
-    let Some(dir) = with_state(|s| s.dir.clone()) else { return; };
+unsafe fn capture_normal_bounds(hwnd: HWND) {
+    if IsIconic(hwnd) != 0 {
+        return;
+    }
     let mut r = Rect::default();
     if GetWindowRect(hwnd, &mut r) != 0 {
-        let _ = window_layout::save(&dir, Bounds { x: r.left, y: r.top,
-            width: r.right - r.left, height: r.bottom - r.top });
+        let width = r.right.saturating_sub(r.left);
+        let height = r.bottom.saturating_sub(r.top);
+        if width > 0 && height > 0 {
+            with_state(|s| s.normal_bounds = Bounds { x: r.left, y: r.top, width, height });
+        }
+    }
+}
+
+unsafe fn remember_window(hwnd: HWND) {
+    // A minimized window can report icon coordinates instead of its screen bounds.
+    capture_normal_bounds(hwnd);
+    if let Some((dir, bounds)) = with_state(|s| (s.dir.clone(), s.normal_bounds)) {
+        let _ = window_layout::save(&dir, bounds);
     }
 }
 
@@ -260,7 +274,7 @@ unsafe extern "system" fn window_proc(
         tray::SHOW => { show_editor(hwnd); 0 }
         tray::CALLBACK => {
             tray::event(hwnd, w, l, || {
-                if IsWindowVisible(hwnd) == 0 { show_editor(hwnd); }
+                if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 { show_editor(hwnd); }
                 else { hide_editor(hwnd); }
             });
             0
@@ -276,7 +290,12 @@ unsafe extern "system" fn window_proc(
             bounds.min_track.y = window_layout::MIN_HEIGHT;
             0
         }
-        WM_SIZE => {
+        WM_WINDOWPOSCHANGED => {
+            capture_normal_bounds(hwnd);
+            // The default handler generates WM_SIZE for our editor layout.
+            DefWindowProcW(hwnd, msg, w, l)
+        }
+        WM_SIZE if w != SIZE_MINIMIZED => {
             if let Some(edit) = with_state(|s| s.edit) {
                 layout_editor(hwnd, edit);
             }
@@ -408,7 +427,8 @@ pub fn run() {
             WS_EX_APPWINDOW,
             class_name.as_ptr(),
             title.as_ptr(),
-            WS_POPUP | WS_THICKFRAME,
+            // Give Explorer native minimize/restore without a caption or buttons.
+            WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX,
             start.x,
             start.y,
             start.width,
@@ -488,6 +508,7 @@ pub fn run() {
                 tray_icon: app_icon,
                 tray_ready: false,
                 taskbar_created,
+                normal_bounds: start,
             });
         });
         layout_editor(hwnd, edit);
