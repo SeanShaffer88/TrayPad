@@ -13,8 +13,8 @@ $key = (Resolve-Path -LiteralPath $SigningKey).Path
 $out = (Resolve-Path -LiteralPath $OutputDirectory).Path
 $manifest = Join-Path $PSScriptRoot 'TrayPad.toml'
 $definition = Get-Content -LiteralPath $manifest -Raw
-$version = [regex]::Match($definition, '(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"$').Groups[1].Value
-$public = [regex]::Match($definition, '(?m)^trusted_public_keys = \["([0-9a-f]{64})"\]$').Groups[1].Value
+$version = [regex]::Match($definition, '(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"\r?$').Groups[1].Value
+$public = [regex]::Match($definition, '(?m)^trusted_public_keys = \["([0-9a-f]{64})"\]\r?$').Groups[1].Value
 if (!$version -or !$public) { throw 'The version or publisher pin is missing.' }
 
 function Invoke-AppWrap([string[]]$Arguments) {
