@@ -271,3 +271,68 @@ extern "system" {
 pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
+
+#[repr(C)]
+pub struct PaintStruct {
+    pub dc: HDC,
+    pub erase: BOOL,
+    pub rect: Rect,
+    pub restore: BOOL,
+    pub incremental: BOOL,
+    pub reserved: [u8; 32],
+}
+
+#[repr(C)]
+pub struct DrawItemStruct {
+    pub control_type: u32,
+    pub control_id: u32,
+    pub item_id: u32,
+    pub action: u32,
+    pub state: u32,
+    pub window: HWND,
+    pub dc: HDC,
+    pub rect: Rect,
+    pub item_data: usize,
+}
+
+pub const WM_PAINT: u32 = 0x000F;
+pub const WM_DRAWITEM: u32 = 0x002B;
+pub const WM_VSCROLL: u32 = 0x0115;
+pub const WM_CTLCOLORSTATIC: u32 = 0x0138;
+pub const WM_DPICHANGED: u32 = 0x02E0;
+pub const EM_GETFIRSTVISIBLELINE: u32 = 0x00CE;
+pub const BS_OWNERDRAW: u32 = 0x000B;
+pub const ODS_SELECTED: u32 = 0x0001;
+pub const ODS_FOCUS: u32 = 0x0010;
+pub const SWP_NOACTIVATE: u32 = 0x0010;
+pub const SWP_SHOWWINDOW: u32 = 0x0040;
+pub const SW_SHOWNOACTIVATE: i32 = 4;
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn BeginPaint(hwnd: HWND, paint: *mut PaintStruct) -> HDC;
+    pub fn EndPaint(hwnd: HWND, paint: *const PaintStruct) -> BOOL;
+    pub fn FillRect(dc: HDC, rect: *const Rect, brush: HBRUSH) -> i32;
+    pub fn DrawFocusRect(dc: HDC, rect: *const Rect) -> BOOL;
+    pub fn InvalidateRect(hwnd: HWND, rect: *const Rect, erase: BOOL) -> BOOL;
+    pub fn DestroyWindow(hwnd: HWND) -> BOOL;
+    pub fn GetCapture() -> HWND;
+    pub fn SetWindowPos(hwnd: HWND, insert_after: HWND, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> BOOL;
+}
+
+pub type SubclassProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT;
+pub const WM_MBUTTONDOWN: u32 = 0x0207;
+pub const WM_MBUTTONUP: u32 = 0x0208;
+
+#[link(name = "comctl32")]
+extern "system" {
+    pub fn SetWindowSubclass(hwnd: HWND, proc: SubclassProc, id: usize, data: usize) -> BOOL;
+    pub fn DefSubclassProc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn EnableWindow(hwnd: HWND, enabled: BOOL) -> BOOL;
+    pub fn SetCapture(hwnd: HWND) -> HWND;
+    pub fn ReleaseCapture() -> BOOL;
+}

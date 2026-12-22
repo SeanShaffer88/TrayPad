@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0
+
+- Color the draggable strip red and hide the vertical scrollbar when idle.
+- Add persistent, unlabeled bottom tabs with a fixed **+** button. The original
+  note starts in the first tab.
+- Middle-click to close tabs. The undo arrow next to **+** reopens the latest
+  closed tab without deleting its note.
+
 ## 1.2.2
 
 - Let the taskbar button minimize and restore the frameless editor. Keep
