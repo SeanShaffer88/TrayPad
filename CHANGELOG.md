@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 - Color the draggable strip red and hide the vertical scrollbar when idle.
 - Add persistent, unlabeled bottom tabs with a fixed **+** button. The original

@@ -1,6 +1,6 @@
 [package]
 name = "traypad"
-version = "1.2.2"
+version = "1.3.0"
 edition = "2021"
 description = "A bare AMOLED notepad: one black window, no menus, no buttons. Text saves itself."
 license = "MIT"
