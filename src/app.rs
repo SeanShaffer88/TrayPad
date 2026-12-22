@@ -717,3 +717,71 @@ pub fn run() {
         }
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_button_command_flushes_current_note_and_activates_new_tab() {
+        unsafe {
+            let dir = std::env::temp_dir().join(format!(
+                "traypad-native-tabs-{}-{}", std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            ));
+            let instance = GetModuleHandleW(null_mut());
+            let class_name = wide("TrayPadTabsUnitFixture");
+            let black_brush = CreateSolidBrush(BLACK);
+            let class = WndClassW {
+                style: 0, wnd_proc: Some(window_proc), cls_extra: 0, wnd_extra: 0,
+                instance, icon: null_mut(), cursor: null_mut(), background: black_brush,
+                menu_name: null_mut(), class_name: class_name.as_ptr(),
+            };
+            assert_ne!(RegisterClassW(&class), 0);
+            let hwnd = CreateWindowExW(0, class_name.as_ptr(), null_mut(), WS_POPUP,
+                0, 0, 400, 300, null_mut(), null_mut(), instance, null_mut());
+            assert!(!hwnd.is_null());
+            let bar = chrome::Bar::create(hwnd, instance).unwrap();
+            let scroll_cover = CreateWindowExW(0, wide("STATIC").as_ptr(), null_mut(),
+                WS_CHILD, 0, 0, 1, 1, hwnd, null_mut(), instance, null_mut());
+            assert!(!scroll_cover.is_null());
+            core::save_tab(&dir, 0, "legacy text").unwrap();
+            let first = create_pane(hwnd, core::load_tab(&dir, 0).unwrap()).unwrap();
+            let edit = first.edit;
+            let mut panes = std::array::from_fn(|_| None);
+            panes[0] = Some(first);
+            STATE.with(|cell| {
+                *cell.borrow_mut() = Some(State {
+                    window: hwnd, edit, panes, tabs: core::Tabs { count: 1, active: 0 }, bar,
+                    scroll_cover, scroll_until: None, font: null_mut(), black_brush,
+                    font_px: core::DEFAULT_FONT_PX, dir: dir.clone(), tray_icon: null_mut(),
+                    tray_ready: false, taskbar_created: 0,
+                    normal_bounds: Bounds { x: 0, y: 0, width: 400, height: 300 },
+                });
+            });
+            assert_ne!(SetWindowTextW(edit, wide("new first note text").as_ptr()), 0);
+            // A native BUTTON receives BM_CLICK and sends the actual WM_COMMAND
+            // notification to our hidden parent. Pointer hit-testing is separate.
+            layout_editor(hwnd, edit);
+            SendMessageW(bar.add, 0x00F5, 0, 0);
+            assert_eq!(core::load_tabs(&dir).unwrap(), core::Tabs { count: 2, active: 1 });
+            assert_eq!(core::load_tab(&dir, 0).unwrap(), "new first note text");
+            let next = with_state(|s| s.edit).unwrap();
+            assert_ne!(next, edit);
+            assert_eq!(editor_text(next).unwrap(), "");
+            assert_ne!(SetWindowTextW(next, wide("second note").as_ptr()), 0);
+            SendMessageW(bar.tabs[0], 0x00F5, 0, 0);
+            assert_eq!(with_state(|s| s.edit), Some(edit));
+            assert_eq!(core::load_tab(&dir, 1).unwrap(), "second note");
+
+            DestroyWindow(hwnd);
+            STATE.with(|cell| { cell.borrow_mut().take(); });
+            DeleteObject(black_brush);
+            let _ = std::fs::remove_file(dir.join("notes.txt"));
+            let _ = std::fs::remove_file(dir.join("note-2.txt"));
+            let _ = std::fs::remove_file(dir.join("tabs.txt"));
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
