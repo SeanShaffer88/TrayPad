@@ -25,6 +25,9 @@ Built the TrayVault way: pure Rust, no third-party crates, raw Win32.
   The active tab has a red underline; white lines separate the tabs.
   **Ctrl + Tab** and **Ctrl + Shift + Tab** cycle through up to 12 tabs.
   TrayPad reopens the last tab you selected.
+- Middle-click a tab to close it. Click the undo arrow beside + or press
+  Ctrl + Shift + T to reopen the most recently closed tab. Closed notes are
+  saved, including after restart. Closing the only tab opens a blank one.
 - **Esc** saves and hides the window. Text also saves as you type.
 - TrayPad restores the last window position and size. If a display is gone,
   it fits the window inside a current display.
@@ -36,8 +39,8 @@ TrayPad stores these plain-text files in `%APPDATA%\TrayPad\`:
 | File | Contents |
 | --- | --- |
 | `notes.txt` | First tab, unchanged from older versions; UTF-8. |
-| `note-2.txt` through `note-12.txt` | Additional tabs as they are edited. |
-| `tabs.txt` | Tab count and selected tab. |
+| `note-2.txt` and later | Additional tabs as they are edited. |
+| `tabs.txt` | Open tabs, selected tab, and closed-tab history. |
 | `zoom.txt` | The text size as an integer in pixels. The default is 20. |
 | `window.txt` | `traypad-window-v1` followed by x, y, width, and height in pixels. |
 

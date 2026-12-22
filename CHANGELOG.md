@@ -4,7 +4,9 @@
 
 - Color the draggable strip red and hide the vertical scrollbar when idle.
 - Add persistent, unlabeled bottom tabs with a fixed **+** button. The original
-  note remains the first tab.
+  note starts in the first tab.
+- Middle-click to close tabs. The undo arrow next to **+** reopens the latest
+  closed tab without deleting its note.
 
 ## 1.2.2
 

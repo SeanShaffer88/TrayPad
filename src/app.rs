@@ -1,6 +1,7 @@
 //! Win32 editor, local note tabs, and tray lifecycle.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::ptr::null_mut;
 
@@ -26,7 +27,7 @@ struct Pane {
 struct State {
     window: HWND,
     edit: HWND,
-    panes: [Option<Pane>; core::MAX_TABS],
+    panes: BTreeMap<usize, Pane>,
     tabs: core::Tabs,
     bar: chrome::Bar,
     scroll_cover: HWND,
@@ -67,14 +68,12 @@ fn apply_font(px: i32) {
     }
     let state = with_state(|s| {
         s.font_px = px;
-        let editors = std::array::from_fn::<_, { core::MAX_TABS }, _>(|i| {
-            s.panes[i].as_ref().map(|pane| pane.edit)
-        });
+        let editors: Vec<_> = s.panes.values().map(|pane| pane.edit).collect();
         (editors, std::mem::replace(&mut s.font, new_font))
     });
     unsafe {
         if let Some((editors, old)) = state {
-            for edit in editors.into_iter().flatten() {
+            for edit in editors {
                 SendMessageW(edit, WM_SETFONT, new_font as WPARAM, 1);
             }
             if !old.is_null() {
@@ -106,15 +105,15 @@ fn editor_text(edit: HWND) -> std::io::Result<String> {
 }
 
 fn save_now() -> std::io::Result<()> {
-    let Some((edit, dir, index)) = with_state(|s| (s.edit, s.dir.clone(), s.tabs.active)) else {
+    let Some((edit, dir, index)) = with_state(|s| (s.edit, s.dir.clone(), s.tabs.active_id())) else {
         return Ok(());
     };
     let text = editor_text(edit)?;
-    let changed = with_state(|s| s.panes[index].as_ref().is_some_and(|pane| pane.saved != text));
+    let changed = with_state(|s| s.panes.get(&index).is_some_and(|pane| pane.saved != text));
     if changed == Some(true) {
         core::save_tab(&dir, index, &text)?;
         with_state(|s| {
-            if let Some(pane) = &mut s.panes[index] {
+            if let Some(pane) = s.panes.get_mut(&index) {
                 pane.saved = text;
             }
         });
@@ -196,35 +195,60 @@ unsafe fn create_pane(hwnd: HWND, text: String) -> std::io::Result<Pane> {
     Ok(Pane { edit, old_proc, saved: text })
 }
 
-unsafe fn select_tab(hwnd: HWND, desired: usize) -> std::io::Result<()> {
-    let Some((dir, old, tabs, existing, font)) = with_state(|s| {
-        (s.dir.clone(), s.edit, s.tabs, s.panes.get(desired).and_then(|item| item.as_ref()).map(|p| p.edit), s.font)
+#[derive(Clone, Copy)]
+enum TabAction {
+    Select(usize),
+    Add,
+    Close(usize),
+    Undo,
+}
+
+unsafe fn destroy_pane(pane: Pane) {
+    SetWindowLongPtrW(pane.edit, GWLP_WNDPROC, pane.old_proc);
+    DestroyWindow(pane.edit);
+}
+
+unsafe fn apply_tab_action(hwnd: HWND, action: TabAction) -> std::io::Result<()> {
+    let Some((dir, old, current, font)) = with_state(|s| {
+        (s.dir.clone(), s.edit, s.tabs.clone(), s.font)
     }) else { return Ok(()); };
-    if desired == tabs.active { SetFocus(old); return Ok(()); }
-    if desired >= core::MAX_TABS || desired > tabs.count {
-        return Err(std::io::Error::other("TrayPad supports up to 12 tabs."));
-    }
-    // Do not leave the current note until its edits are safe.
+    let mut tabs = current.clone();
+    let closed = match action {
+        TabAction::Select(position) => { tabs.select(position)?; None }
+        TabAction::Add => { tabs.add()?; None }
+        TabAction::Close(position) => Some(tabs.close(position)?),
+        TabAction::Undo => { tabs.undo_close(); None }
+    };
+    if tabs == current { SetFocus(old); return Ok(()); }
+    // Flush the live note before changing selection or hiding any tab. A
+    // failed note or index write leaves the old UI and original files open.
     save_now()?;
     KillTimer(hwnd, SAVE_TIMER);
+    let id = tabs.active_id();
+    let existing = with_state(|s| s.panes.get(&id).map(|pane| pane.edit)).flatten();
     let next = if existing.is_none() {
-        Some(create_pane(hwnd, core::load_tab(&dir, desired)?)?)
+        Some(create_pane(hwnd, core::load_tab(&dir, id)?)?)
     } else { None };
     let is_new = next.is_some();
-    let target = existing.or_else(|| next.as_ref().map(|p| p.edit)).ok_or_else(|| std::io::Error::other("No editor"))?;
-    if let Err(err) = core::save_tabs(&dir, core::Tabs { count: tabs.count.max(desired + 1), active: desired }) {
-        if next.is_some() { DestroyWindow(target); }
+    let target = existing.or_else(|| next.as_ref().map(|pane| pane.edit))
+        .ok_or_else(|| std::io::Error::other("No editor"))?;
+    if let Err(err) = core::save_tabs(&dir, &tabs) {
+        if let Some(pane) = next { destroy_pane(pane); }
         return Err(err);
     }
-    with_state(|s| {
-        if let Some(pane) = next { s.panes[desired] = Some(pane); }
+    let dropped = with_state(|s| {
+        if let Some(pane) = next { s.panes.insert(id, pane); }
         s.edit = target;
-        s.tabs = core::Tabs { count: tabs.count.max(desired + 1), active: desired };
-        s.scroll_until = None;
-    });
-    KillTimer(hwnd, SCROLL_TIMER);
-    ShowWindow(old, SW_HIDE);
-    if is_new && !font.is_null() { SendMessageW(target, WM_SETFONT, font as WPARAM, 0); }
+        s.tabs = tabs;
+        if old != target { s.scroll_until = None; }
+        closed.and_then(|closing| s.panes.remove(&closing))
+    }).flatten();
+    if old != target {
+        KillTimer(hwnd, SCROLL_TIMER);
+        ShowWindow(old, SW_HIDE);
+        if is_new && !font.is_null() { SendMessageW(target, WM_SETFONT, font as WPARAM, 0); }
+    }
+    if let Some(pane) = dropped { destroy_pane(pane); }
     layout_editor(hwnd, target);
     ShowWindow(target, SW_SHOWNOACTIVATE);
     update_scroll_cover(target);
@@ -232,9 +256,9 @@ unsafe fn select_tab(hwnd: HWND, desired: usize) -> std::io::Result<()> {
     Ok(())
 }
 
-unsafe fn open_tab(hwnd: HWND, desired: usize) {
-    if let Err(err) = select_tab(hwnd, desired) {
-        storage_message(hwnd, &format!("TrayPad could not open the tab. The current note is still open.\n\n{err}"));
+unsafe fn run_tab_action(hwnd: HWND, action: TabAction) {
+    if let Err(err) = apply_tab_action(hwnd, action) {
+        storage_message(hwnd, &format!("TrayPad could not change tabs. The current note is still open.\n\n{err}"));
         if let Some(edit) = with_state(|s| s.edit) { SetFocus(edit); }
     }
 }
@@ -286,14 +310,17 @@ unsafe extern "system" fn edit_proc(
         return 0;
     }
     if tab_key(msg, w) {
-        if let Some((window, tabs)) = with_state(|s| (s.window, s.tabs)) {
-            let desired = match w {
-                0x54 => tabs.count, // Ctrl+T
-                0x21 => (tabs.active + tabs.count - 1) % tabs.count,
-                0x09 if GetKeyState(0x10) < 0 => (tabs.active + tabs.count - 1) % tabs.count,
-                _ => (tabs.active + 1) % tabs.count,
+        if let Some((window, count, position)) = with_state(|s| {
+            (s.window, s.tabs.count(), s.tabs.active_position())
+        }) {
+            let action = match w {
+                0x54 if GetKeyState(0x10) < 0 => TabAction::Undo,
+                0x54 => TabAction::Add,
+                0x21 => TabAction::Select((position + count - 1) % count),
+                0x09 if GetKeyState(0x10) < 0 => TabAction::Select((position + count - 1) % count),
+                _ => TabAction::Select((position + 1) % count),
             };
-            open_tab(window, desired);
+            run_tab_action(window, action);
         }
         return 0;
     }
@@ -320,7 +347,7 @@ unsafe extern "system" fn edit_proc(
         }
         return 0;
     }
-    let old = with_state(|s| s.panes.iter().flatten().find(|pane| pane.edit == hwnd).map(|pane| pane.old_proc)).flatten().unwrap_or(0);
+    let old = with_state(|s| s.panes.values().find(|pane| pane.edit == hwnd).map(|pane| pane.old_proc)).flatten().unwrap_or(0);
     if old == 0 {
         return DefWindowProcW(hwnd, msg, w, l);
     }
@@ -346,8 +373,8 @@ unsafe fn layout_editor(hwnd: HWND, edit: HWND) {
         let bar_height = chrome::dip(hwnd, 30);
         MoveWindow(edit, edge, top, (rect.right - 2 * edge).max(1),
                    (rect.bottom - top - edge - bar_height).max(1), 1);
-        if let Some((bar, count)) = with_state(|s| (s.bar, s.tabs.count)) {
-            bar.layout(hwnd, rect.right, rect.bottom, edge, count);
+        if let Some((bar, count, can_undo)) = with_state(|s| (s.bar, s.tabs.count(), s.tabs.can_undo())) {
+            bar.layout(hwnd, rect.right, rect.bottom, edge, count, can_undo);
         }
         update_scroll_cover(edit);
         InvalidateRect(hwnd, null_mut(), 0);
@@ -477,7 +504,7 @@ unsafe extern "system" fn window_proc(
         WM_DRAWITEM => {
             if let Some(draw) = (l as *const DrawItemStruct).as_ref() {
                 if let Some(active) = with_state(|s| {
-                    s.bar.owns(draw.control_id as usize, draw.window, s.tabs.count).then_some(s.tabs.active)
+                    s.bar.owns(draw.control_id as usize, draw.window, s.tabs.count()).then_some(s.tabs.active_position())
                 }).flatten() {
                     chrome::paint_button(draw, active);
                     return 1;
@@ -497,13 +524,20 @@ unsafe extern "system" fn window_proc(
             if is_edit && code == EN_CHANGE {
                 SetTimer(hwnd, SAVE_TIMER, SAVE_DELAY_MS, null_mut());
                 update_scroll_cover(l as HWND);
-            } else if code == 0 && l != 0 {
+            } else if l != 0 && matches!(code, 0 | chrome::CLOSE_TAB) {
                 let id = w & 0xFFFF;
-                if let Some(desired) = with_state(|s| {
-                    if !s.bar.owns(id, l as HWND, s.tabs.count) { return None; }
-                    Some(if id == chrome::ADD_TAB { s.tabs.count } else { id - chrome::FIRST_TAB })
+                if let Some(action) = with_state(|s| {
+                    if !s.bar.owns(id, l as HWND, s.tabs.count()) { return None; }
+                    match (code, id) {
+                        (0, chrome::ADD_TAB) => Some(TabAction::Add),
+                        (0, chrome::UNDO_TAB) => Some(TabAction::Undo),
+                        (0, tab) => Some(TabAction::Select(tab - chrome::FIRST_TAB)),
+                        (chrome::CLOSE_TAB, tab) if (chrome::FIRST_TAB..chrome::ADD_TAB).contains(&tab) =>
+                            Some(TabAction::Close(tab - chrome::FIRST_TAB)),
+                        _ => None,
+                    }
                 }).flatten() {
-                    open_tab(hwnd, desired);
+                    run_tab_action(hwnd, action);
                 }
             }
             0
@@ -579,7 +613,7 @@ pub fn run() {
         };
         let dir = appdata_dir();
         let font_px = core::load_zoom(&dir);
-        let stored = core::load_tabs(&dir).and_then(|tabs| core::load_tab(&dir, tabs.active).map(|text| (tabs, text)));
+        let stored = core::load_tabs(&dir).and_then(|tabs| core::load_tab(&dir, tabs.active_id()).map(|text| (tabs, text)));
         let (tabs, text) = match stored {
             Ok(stored) => stored,
             Err(err) => {
@@ -673,8 +707,7 @@ pub fn run() {
             }
         };
         let edit = pane.edit;
-        let mut panes = std::array::from_fn(|_| None);
-        panes[tabs.active] = Some(pane);
+        let panes = BTreeMap::from([(tabs.active_id(), pane)]);
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(State {
                 window: hwnd, edit, panes, tabs, bar, scroll_cover, scroll_until: None,
@@ -749,11 +782,10 @@ mod tests {
             core::save_tab(&dir, 0, "legacy text").unwrap();
             let first = create_pane(hwnd, core::load_tab(&dir, 0).unwrap()).unwrap();
             let edit = first.edit;
-            let mut panes = std::array::from_fn(|_| None);
-            panes[0] = Some(first);
+            let panes = BTreeMap::from([(0, first)]);
             STATE.with(|cell| {
                 *cell.borrow_mut() = Some(State {
-                    window: hwnd, edit, panes, tabs: core::Tabs { count: 1, active: 0 }, bar,
+                    window: hwnd, edit, panes, tabs: core::Tabs::default(), bar,
                     scroll_cover, scroll_until: None, font: null_mut(), black_brush,
                     font_px: core::DEFAULT_FONT_PX, dir: dir.clone(), tray_icon: null_mut(),
                     tray_ready: false, taskbar_created: 0,
@@ -765,7 +797,8 @@ mod tests {
             // notification to our hidden parent. Pointer hit-testing is separate.
             layout_editor(hwnd, edit);
             SendMessageW(bar.add, 0x00F5, 0, 0);
-            assert_eq!(core::load_tabs(&dir).unwrap(), core::Tabs { count: 2, active: 1 });
+            let opened = core::load_tabs(&dir).unwrap();
+            assert_eq!((opened.count(), opened.active_id()), (2, 1));
             assert_eq!(core::load_tab(&dir, 0).unwrap(), "new first note text");
             let next = with_state(|s| s.edit).unwrap();
             assert_ne!(next, edit);
@@ -774,6 +807,19 @@ mod tests {
             SendMessageW(bar.tabs[0], 0x00F5, 0, 0);
             assert_eq!(with_state(|s| s.edit), Some(edit));
             assert_eq!(core::load_tab(&dir, 1).unwrap(), "second note");
+
+            // Run the native tab subclass's paired middle-button messages.
+            let inside = 8 | (8 << 16);
+            SendMessageW(bar.tabs[1], WM_MBUTTONDOWN, 0, inside);
+            SendMessageW(bar.tabs[1], WM_MBUTTONUP, 0, -1);
+            assert_eq!(core::load_tabs(&dir).unwrap().count(), 2, "dragging away cancels");
+            SendMessageW(bar.tabs[1], WM_MBUTTONDOWN, 0, inside);
+            SendMessageW(bar.tabs[1], WM_MBUTTONUP, 0, inside);
+            assert_eq!(core::load_tabs(&dir).unwrap().count(), 1);
+            SendMessageW(bar.undo, 0x00F5, 0, 0);
+            let reopened = core::load_tabs(&dir).unwrap();
+            assert_eq!((reopened.count(), reopened.active_id()), (2, 1));
+            assert_eq!(editor_text(with_state(|s| s.edit).unwrap()).unwrap(), "second note");
 
             DestroyWindow(hwnd);
             STATE.with(|cell| { cell.borrow_mut().take(); });
