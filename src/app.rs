@@ -1,11 +1,11 @@
-//! The whole app: one window, one edit control, nothing else.
-//! No menu, no buttons, no status bar. Pure black background.
+//! Win32 editor, local note tabs, and tray lifecycle.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::ptr::null_mut;
 
-use crate::{core, tray};
+use crate::{chrome, core, tray};
+use std::time::{Duration, Instant};
 use crate::win32::*;
 use crate::window_layout::{self, Bounds};
 
@@ -13,16 +13,28 @@ const BLACK: u32 = 0x0000_0000;
 const TEXT_COLOR: u32 = 0x00F5_F4F4; // #F4F4F5 as COLORREF (TrayVault dark text)
 const SAVE_TIMER: usize = 1;
 const SAVE_DELAY_MS: u32 = 400;
+const SCROLL_TIMER: usize = 2;
+const SCROLL_DELAY_MS: u32 = 750;
+const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
+
+struct Pane {
+    edit: HWND,
+    old_proc: isize,
+    saved: String,
+}
 
 struct State {
     window: HWND,
     edit: HWND,
-    old_edit_proc: isize,
+    panes: [Option<Pane>; core::MAX_TABS],
+    tabs: core::Tabs,
+    bar: chrome::Bar,
+    scroll_cover: HWND,
+    scroll_until: Option<Instant>,
     font: HFONT,
     black_brush: HBRUSH,
     font_px: i32,
     dir: PathBuf,
-    last_saved: String,
     tray_icon: *mut std::ffi::c_void,
     tray_ready: bool,
     taskbar_created: u32,
@@ -55,11 +67,16 @@ fn apply_font(px: i32) {
     }
     let state = with_state(|s| {
         s.font_px = px;
-        (s.edit, std::mem::replace(&mut s.font, new_font))
+        let editors = std::array::from_fn::<_, { core::MAX_TABS }, _>(|i| {
+            s.panes[i].as_ref().map(|pane| pane.edit)
+        });
+        (editors, std::mem::replace(&mut s.font, new_font))
     });
     unsafe {
-        if let Some((edit, old)) = state {
-            SendMessageW(edit, WM_SETFONT, new_font as WPARAM, 1);
+        if let Some((editors, old)) = state {
+            for edit in editors.into_iter().flatten() {
+                SendMessageW(edit, WM_SETFONT, new_font as WPARAM, 1);
+            }
             if !old.is_null() {
                 DeleteObject(old);
             }
@@ -89,13 +106,18 @@ fn editor_text(edit: HWND) -> std::io::Result<String> {
 }
 
 fn save_now() -> std::io::Result<()> {
-    let Some((edit, dir, last_saved)) = with_state(|s| (s.edit, s.dir.clone(), s.last_saved.clone())) else {
+    let Some((edit, dir, index)) = with_state(|s| (s.edit, s.dir.clone(), s.tabs.active)) else {
         return Ok(());
     };
     let text = editor_text(edit)?;
-    if text != last_saved {
-        core::save_text(&dir, &text)?;
-        with_state(|s| s.last_saved = text);
+    let changed = with_state(|s| s.panes[index].as_ref().is_some_and(|pane| pane.saved != text));
+    if changed == Some(true) {
+        core::save_tab(&dir, index, &text)?;
+        with_state(|s| {
+            if let Some(pane) = &mut s.panes[index] {
+                pane.saved = text;
+            }
+        });
     }
     Ok(())
 }
@@ -145,6 +167,113 @@ unsafe fn reset_zoom_key(msg: u32, key: WPARAM) -> bool {
         && GetKeyState(VK_CONTROL) < 0 && GetKeyState(0x12) >= 0
 }
 
+fn tab_key(msg: u32, key: WPARAM) -> bool {
+    msg == WM_KEYDOWN && matches!(key, 0x54 | 0x09 | 0x21 | 0x22)
+        && unsafe { GetKeyState(VK_CONTROL) < 0 && GetKeyState(0x12) >= 0 }
+}
+
+unsafe fn create_pane(hwnd: HWND, text: String) -> std::io::Result<Pane> {
+    let edit = CreateWindowExW(
+        0, wide("EDIT").as_ptr(), null_mut(),
+        WS_CHILD | WS_CLIPSIBLINGS | WS_VSCROLL | ES_MULTILINE
+            | ES_AUTOVSCROLL | ES_WANTRETURN | ES_NOHIDESEL,
+        0, 0, 760, 540, hwnd, null_mut(), GetModuleHandleW(null_mut()), null_mut(),
+    );
+    if edit.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    SetWindowTheme(edit, wide("DarkMode_Explorer").as_ptr(), null_mut());
+    SendMessageW(edit, EM_SETMARGINS, (EC_LEFTMARGIN | EC_RIGHTMARGIN) as WPARAM, (8 | (8 << 16)) as LPARAM);
+    if SetWindowTextW(edit, wide(&text).as_ptr()) == 0 || editor_text(edit).as_ref().ok() != Some(&text) {
+        DestroyWindow(edit);
+        return Err(std::io::Error::other("TrayPad could not display the entire note."));
+    }
+    let old_proc = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const std::ffi::c_void as isize);
+    if old_proc == 0 {
+        DestroyWindow(edit);
+        return Err(std::io::Error::other("TrayPad could not initialize the editor."));
+    }
+    Ok(Pane { edit, old_proc, saved: text })
+}
+
+unsafe fn select_tab(hwnd: HWND, desired: usize) -> std::io::Result<()> {
+    let Some((dir, old, tabs, existing, font)) = with_state(|s| {
+        (s.dir.clone(), s.edit, s.tabs, s.panes.get(desired).and_then(|item| item.as_ref()).map(|p| p.edit), s.font)
+    }) else { return Ok(()); };
+    if desired == tabs.active { SetFocus(old); return Ok(()); }
+    if desired >= core::MAX_TABS || desired > tabs.count {
+        return Err(std::io::Error::other("TrayPad supports up to 12 tabs."));
+    }
+    // Do not leave the current note until its edits are safe.
+    save_now()?;
+    KillTimer(hwnd, SAVE_TIMER);
+    let next = if existing.is_none() {
+        Some(create_pane(hwnd, core::load_tab(&dir, desired)?)?)
+    } else { None };
+    let is_new = next.is_some();
+    let target = existing.or_else(|| next.as_ref().map(|p| p.edit)).ok_or_else(|| std::io::Error::other("No editor"))?;
+    if let Err(err) = core::save_tabs(&dir, core::Tabs { count: tabs.count.max(desired + 1), active: desired }) {
+        if next.is_some() { DestroyWindow(target); }
+        return Err(err);
+    }
+    with_state(|s| {
+        if let Some(pane) = next { s.panes[desired] = Some(pane); }
+        s.edit = target;
+        s.tabs = core::Tabs { count: tabs.count.max(desired + 1), active: desired };
+        s.scroll_until = None;
+    });
+    KillTimer(hwnd, SCROLL_TIMER);
+    ShowWindow(old, SW_HIDE);
+    if is_new && !font.is_null() { SendMessageW(target, WM_SETFONT, font as WPARAM, 0); }
+    layout_editor(hwnd, target);
+    ShowWindow(target, SW_SHOWNOACTIVATE);
+    update_scroll_cover(target);
+    SetFocus(target);
+    Ok(())
+}
+
+unsafe fn open_tab(hwnd: HWND, desired: usize) {
+    if let Err(err) = select_tab(hwnd, desired) {
+        storage_message(hwnd, &format!("TrayPad could not open the tab. The current note is still open.\n\n{err}"));
+        if let Some(edit) = with_state(|s| s.edit) { SetFocus(edit); }
+    }
+}
+
+unsafe fn update_scroll_cover(edit: HWND) {
+    let Some((window, cover, scrolling)) = with_state(|s| {
+        (s.window, s.scroll_cover, s.edit != edit || s.scroll_until.is_some())
+    }) else { return; };
+    if scrolling || IsIconic(window) != 0 {
+        ShowWindow(cover, SW_HIDE);
+        return;
+    }
+    let (mut outer, mut inner, mut parent) = (Rect::default(), Rect::default(), Rect::default());
+    if GetWindowRect(edit, &mut outer) == 0 || GetClientRect(edit, &mut inner) == 0
+        || GetWindowRect(window, &mut parent) == 0 { return; }
+    // Mask only the standard nonclient scrollbar. Its width remains allocated
+    // at all times, so revealing it never rewraps the note or moves its caret.
+    let gutter = outer.right - outer.left - inner.right;
+    if gutter > 0 {
+        SetWindowPos(cover, null_mut(), outer.right - parent.left - gutter, outer.top - parent.top,
+            gutter, outer.bottom - outer.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        InvalidateRect(cover, null_mut(), 1);
+    } else { ShowWindow(cover, SW_HIDE); }
+}
+
+unsafe fn show_scrollbar(edit: HWND) {
+    if let Some(window) = with_state(|s| {
+        if s.edit != edit { return None; }
+        s.scroll_until = Some(Instant::now() + Duration::from_millis(u64::from(SCROLL_DELAY_MS)));
+        Some(s.window)
+    }).flatten() {
+        update_scroll_cover(edit);
+        if SetTimer(window, SCROLL_TIMER, SCROLL_DELAY_MS, null_mut()) == 0 {
+            with_state(|s| s.scroll_until = None);
+            update_scroll_cover(edit);
+        }
+    }
+}
+
 unsafe extern "system" fn edit_proc(
     hwnd: HWND,
     msg: u32,
@@ -153,6 +282,19 @@ unsafe extern "system" fn edit_proc(
 ) -> LRESULT {
     if reset_zoom_key(msg, w) {
         change_zoom(core::DEFAULT_FONT_PX);
+        update_scroll_cover(hwnd);
+        return 0;
+    }
+    if tab_key(msg, w) {
+        if let Some((window, tabs)) = with_state(|s| (s.window, s.tabs)) {
+            let desired = match w {
+                0x54 => tabs.count, // Ctrl+T
+                0x21 => (tabs.active + tabs.count - 1) % tabs.count,
+                0x09 if GetKeyState(0x10) < 0 => (tabs.active + tabs.count - 1) % tabs.count,
+                _ => (tabs.active + 1) % tabs.count,
+            };
+            open_tab(window, desired);
+        }
         return 0;
     }
     if msg == WM_CHAR {
@@ -173,16 +315,23 @@ unsafe extern "system" fn edit_proc(
             let next = with_state(|s| core::zoom_by(s.font_px, notches));
             if let Some(next) = next {
                 change_zoom(next);
+                update_scroll_cover(hwnd);
             }
         }
         return 0;
     }
-    let old = with_state(|s| s.old_edit_proc).unwrap_or(0);
+    let old = with_state(|s| s.panes.iter().flatten().find(|pane| pane.edit == hwnd).map(|pane| pane.old_proc)).flatten().unwrap_or(0);
     if old == 0 {
         return DefWindowProcW(hwnd, msg, w, l);
     }
     let proc_fn: WndProc = std::mem::transmute(old);
-    CallWindowProcW(proc_fn, hwnd, msg, w, l)
+    let watch = matches!(msg, WM_MOUSEWHEEL | WM_VSCROLL | WM_KEYDOWN | WM_CHAR | 0x0200 | 0x00B6 | 0x00B7);
+    let first = if watch { CallWindowProcW(proc_fn, hwnd, EM_GETFIRSTVISIBLELINE, 0, 0) } else { 0 };
+    let result = CallWindowProcW(proc_fn, hwnd, msg, w, l);
+    if watch && (msg == WM_VSCROLL || first != CallWindowProcW(proc_fn, hwnd, EM_GETFIRSTVISIBLELINE, 0, 0)) {
+        show_scrollbar(hwnd);
+    }
+    result
 }
 
 fn resize_margin(hwnd: HWND) -> (i32, i32) {
@@ -194,8 +343,14 @@ unsafe fn layout_editor(hwnd: HWND, edit: HWND) {
     let (edge, top) = resize_margin(hwnd);
     let mut rect = Rect::default();
     if GetClientRect(hwnd, &mut rect) != 0 {
+        let bar_height = chrome::dip(hwnd, 30);
         MoveWindow(edit, edge, top, (rect.right - 2 * edge).max(1),
-                   (rect.bottom - top - edge).max(1), 1);
+                   (rect.bottom - top - edge - bar_height).max(1), 1);
+        if let Some((bar, count)) = with_state(|s| (s.bar, s.tabs.count)) {
+            bar.layout(hwnd, rect.right, rect.bottom, edge, count);
+        }
+        update_scroll_cover(edit);
+        InvalidateRect(hwnd, null_mut(), 0);
     }
 }
 
@@ -301,6 +456,35 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
+        WM_DPICHANGED => {
+            let suggested = &*(l as *const Rect);
+            SetWindowPos(hwnd, null_mut(), suggested.left, suggested.top,
+                suggested.right - suggested.left, suggested.bottom - suggested.top, SWP_NOACTIVATE | 0x0004);
+            if let Some(edit) = with_state(|s| s.edit) { layout_editor(hwnd, edit); }
+            0
+        }
+        WM_PAINT => {
+            let mut paint: PaintStruct = std::mem::zeroed();
+            let dc = BeginPaint(hwnd, &mut paint);
+            let (edge, top) = resize_margin(hwnd);
+            let mut client = Rect::default();
+            if !dc.is_null() && GetClientRect(hwnd, &mut client) != 0 {
+                chrome::fill(dc, &Rect { left: edge, top: edge, right: client.right-edge, bottom: top }, chrome::RED);
+            }
+            EndPaint(hwnd, &paint);
+            0
+        }
+        WM_DRAWITEM => {
+            if let Some(draw) = (l as *const DrawItemStruct).as_ref() {
+                if let Some(active) = with_state(|s| {
+                    s.bar.owns(draw.control_id as usize, draw.window, s.tabs.count).then_some(s.tabs.active)
+                }).flatten() {
+                    chrome::paint_button(draw, active);
+                    return 1;
+                }
+            }
+            0
+        }
         WM_SETFOCUS => {
             if let Some(edit) = with_state(|s| s.edit) {
                 SetFocus(edit);
@@ -312,6 +496,15 @@ unsafe extern "system" fn window_proc(
             let is_edit = with_state(|s| s.edit == l as HWND).unwrap_or(false);
             if is_edit && code == EN_CHANGE {
                 SetTimer(hwnd, SAVE_TIMER, SAVE_DELAY_MS, null_mut());
+                update_scroll_cover(l as HWND);
+            } else if code == 0 && l != 0 {
+                let id = w & 0xFFFF;
+                if let Some(desired) = with_state(|s| {
+                    if !s.bar.owns(id, l as HWND, s.tabs.count) { return None; }
+                    Some(if id == chrome::ADD_TAB { s.tabs.count } else { id - chrome::FIRST_TAB })
+                }).flatten() {
+                    open_tab(hwnd, desired);
+                }
             }
             0
         }
@@ -319,10 +512,18 @@ unsafe extern "system" fn window_proc(
             if w == SAVE_TIMER {
                 KillTimer(hwnd, SAVE_TIMER);
                 let _ = save_now();
+            } else if w == SCROLL_TIMER {
+                if let Some((edit, until)) = with_state(|s| (s.edit, s.scroll_until)) {
+                    if GetCapture() != edit && until.is_none_or(|deadline| Instant::now() >= deadline) {
+                        KillTimer(hwnd, SCROLL_TIMER);
+                        with_state(|s| s.scroll_until = None);
+                        update_scroll_cover(edit);
+                    }
+                }
             }
             0
         }
-        WM_CTLCOLOREDIT => {
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
             let dc = w as HDC;
             SetTextColor(dc, TEXT_COLOR);
             SetBkColor(dc, BLACK);
@@ -378,11 +579,12 @@ pub fn run() {
         };
         let dir = appdata_dir();
         let font_px = core::load_zoom(&dir);
-        let text = match core::load_text(&dir) {
-            Ok(text) => text,
+        let stored = core::load_tabs(&dir).and_then(|tabs| core::load_tab(&dir, tabs.active).map(|text| (tabs, text)));
+        let (tabs, text) = match stored {
+            Ok(stored) => stored,
             Err(err) => {
                 storage_message(null_mut(), &format!(
-                    "TrayPad could not read your note. It has not changed the file. Close the program that is using the note, or check the file, then open TrayPad again.\n\n{err}"
+                    "TrayPad could not read your note or tab settings. No note file was changed.\n\n{err}"
                 ));
                 return;
             }
@@ -428,7 +630,7 @@ pub fn run() {
             class_name.as_ptr(),
             title.as_ptr(),
             // Give Explorer native minimize/restore without a caption or buttons.
-            WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX,
+            WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | 0x0200_0000,
             start.x,
             start.y,
             start.width,
@@ -453,78 +655,37 @@ pub fn run() {
             4,
         );
 
-        let edit_class = wide("EDIT");
-        let edit = CreateWindowExW(
-            0,
-            edit_class.as_ptr(),
-            null_mut(),
-            WS_CHILD
-                | WS_VISIBLE
-                | WS_VSCROLL
-                | ES_MULTILINE
-                | ES_AUTOVSCROLL
-                | ES_WANTRETURN
-                | ES_NOHIDESEL,
-            0,
-            0,
-            760,
-            540,
-            hwnd,
-            null_mut(),
-            instance,
-            null_mut(),
-        );
-        if edit.is_null() {
+        let Some(bar) = chrome::Bar::create(hwnd, instance) else {
+            storage_message(hwnd, "TrayPad could not open the tab bar. Your notes are unchanged.");
+            return;
+        };
+        let scroll_cover = CreateWindowExW(0, wide("STATIC").as_ptr(), null_mut(),
+            WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 1, 1, hwnd, null_mut(), instance, null_mut());
+        if scroll_cover.is_null() {
+            storage_message(hwnd, "TrayPad could not initialize the window. Your notes are unchanged.");
             return;
         }
-
-        // Dark scrollbars.
-        let theme = wide("DarkMode_Explorer");
-        SetWindowTheme(edit, theme.as_ptr(), null_mut());
-        // Small inner margins so text does not touch the edges.
-        SendMessageW(
-            edit,
-            EM_SETMARGINS,
-            (EC_LEFTMARGIN | EC_RIGHTMARGIN) as WPARAM,
-            (8 | (8 << 16)) as LPARAM,
-        );
-
-        let old_proc = SetWindowLongPtrW(
-            edit,
-            GWLP_WNDPROC,
-            edit_proc as *const std::ffi::c_void as isize,
-        );
-
+        let pane = match create_pane(hwnd, text) {
+            Ok(pane) => pane,
+            Err(err) => {
+                storage_message(hwnd, &format!("{err} Your notes are unchanged."));
+                return;
+            }
+        };
+        let edit = pane.edit;
+        let mut panes = std::array::from_fn(|_| None);
+        panes[tabs.active] = Some(pane);
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(State {
-                window: hwnd,
-                edit,
-                old_edit_proc: old_proc,
-                font: null_mut(),
-                black_brush,
-                font_px,
-                dir,
-                last_saved: String::new(),
-                tray_icon: app_icon,
-                tray_ready: false,
-                taskbar_created,
-                normal_bounds: start,
+                window: hwnd, edit, panes, tabs, bar, scroll_cover, scroll_until: None,
+                font: null_mut(), black_brush, font_px, dir, tray_icon: app_icon,
+                tray_ready: false, taskbar_created, normal_bounds: start,
             });
         });
         layout_editor(hwnd, edit);
         apply_font(font_px);
-
-        let wide_text = wide(&text);
-        // A Win32 string can end early (for example at an embedded NUL).
-        // Never allow a partial load to become the next autosave.
-        if SetWindowTextW(edit, wide_text.as_ptr()) == 0
-            || editor_text(edit).as_ref().ok() != Some(&text)
-        {
-            KillTimer(hwnd, SAVE_TIMER);
-            storage_message(hwnd, "TrayPad could not display the entire note. The file is unchanged.");
-            return;
-        }
-        with_state(|s| s.last_saved = text);
+        ShowWindow(edit, SW_SHOWNOACTIVATE);
+        update_scroll_cover(edit);
 
         let ready = register_tray(hwnd, app_icon);
         if !tray_only || !ready {
@@ -547,7 +708,7 @@ pub fn run() {
                 break;
             }
             // Do not translate Ctrl+0 into an editor character.
-            if !reset_zoom_key(msg.message, msg.w_param)
+            if !(reset_zoom_key(msg.message, msg.w_param) || tab_key(msg.message, msg.w_param))
                 || !with_state(|s| msg.hwnd == s.edit).unwrap_or(false)
             {
                 TranslateMessage(&msg);

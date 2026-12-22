@@ -1,7 +1,7 @@
 # TrayPad
 
-A bare AMOLED notepad for Windows. One black window. No title bar, menus,
-buttons, or status bar. Just text.
+A bare AMOLED notepad for Windows: a black editor, a red drag strip,
+and unlabeled tabs along the bottom. No menu or status bar.
 
 Built the TrayVault way: pure Rust, no third-party crates, raw Win32.
 
@@ -18,8 +18,13 @@ Built the TrayVault way: pure Rust, no third-party crates, raw Win32.
   notification area.
 - **Ctrl + A** selects all text. **Ctrl + scroll** changes the text size.
   **Ctrl + 0** restores the default 20-pixel size.
-- Drag the narrow black strip at the top to move the window. Drag an outer
-  edge or corner to resize it.
+- Drag the red strip at the top to move the window. Drag an outer edge or
+  corner to resize it.
+- The scrollbar appears while the note scrolls and hides again when idle.
+- Click **+** or press **Ctrl + T** to add a tab. Click a blank tab to switch.
+  The active tab has a red underline; white lines separate the tabs.
+  **Ctrl + Tab** and **Ctrl + Shift + Tab** cycle through up to 12 tabs.
+  TrayPad reopens the last tab you selected.
 - **Esc** saves and hides the window. Text also saves as you type.
 - TrayPad restores the last window position and size. If a display is gone,
   it fits the window inside a current display.
@@ -30,7 +35,9 @@ TrayPad stores these plain-text files in `%APPDATA%\TrayPad\`:
 
 | File | Contents |
 | --- | --- |
-| `notes.txt` | Your note, encoded as UTF-8. |
+| `notes.txt` | First tab, unchanged from older versions; UTF-8. |
+| `note-2.txt` through `note-12.txt` | Additional tabs as they are edited. |
+| `tabs.txt` | Tab count and selected tab. |
 | `zoom.txt` | The text size as an integer in pixels. The default is 20. |
 | `window.txt` | `traypad-window-v1` followed by x, y, width, and height in pixels. |
 

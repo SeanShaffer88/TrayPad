@@ -24,12 +24,21 @@ pub fn zoom_by(current_px: i32, notches: i32) -> i32 {
 }
 
 /// Save UTF-8 without truncating the previous note on failure.
+#[cfg(test)]
 pub fn save_text(dir: &Path, text: &str) -> std::io::Result<()> {
+    save_tab(dir, 0, text)
+}
+
+pub fn save_tab(dir: &Path, index: usize, text: &str) -> std::io::Result<()> {
+    atomic_write(dir, &note_name(index), text.as_bytes())
+}
+
+fn atomic_write(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     fs::create_dir_all(dir)?;
-    let target = dir.join(NOTE_FILE);
+    let target = dir.join(name);
     let (temp, mut file) = loop {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let temp = dir.join(format!(".note-{}-{id}.tmp", std::process::id()));
@@ -43,9 +52,7 @@ pub fn save_text(dir: &Path, text: &str) -> std::io::Result<()> {
             Err(err) => return Err(err),
         }
     };
-    let result = file
-        .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     let result = result.and_then(|()| fs::rename(&temp, &target));
     if result.is_err() {
@@ -55,14 +62,85 @@ pub fn save_text(dir: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// A missing note is distinct from a note that exists but cannot be read.
+#[cfg(test)]
 pub fn load_text(dir: &Path) -> std::io::Result<String> {
-    match fs::read_to_string(dir.join(NOTE_FILE)) {
+    load_tab(dir, 0)
+}
+
+pub fn load_tab(dir: &Path, index: usize) -> std::io::Result<String> {
+    match fs::read_to_string(dir.join(note_name(index))) {
         Ok(text) => Ok(text),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(err) => Err(err),
     }
 }
 
+pub const MAX_TABS: usize = 12;
+const TABS_FILE: &str = "tabs.txt";
+
+fn note_name(index: usize) -> String {
+    if index == 0 {
+        NOTE_FILE.to_owned()
+    } else {
+        format!("note-{}.txt", index + 1)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tabs {
+    pub count: usize,
+    pub active: usize,
+}
+
+pub fn load_tabs(dir: &Path) -> std::io::Result<Tabs> {
+    use std::io::{Error, ErrorKind, Read};
+    let invalid = || {
+        Error::new(
+            ErrorKind::InvalidData,
+            "Invalid tab settings. No note was changed.",
+        )
+    };
+    let mut data = String::new();
+    match fs::File::open(dir.join(TABS_FILE)) {
+        Ok(file) => {
+            file.take(65).read_to_string(&mut data)?;
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Ok(Tabs {
+                count: 1,
+                active: 0,
+            });
+        }
+        Err(err) => return Err(err),
+    }
+    let mut parts = data.split_ascii_whitespace();
+    if data.len() > 64 || parts.next() != Some("traypad-tabs-v1") {
+        return Err(invalid());
+    }
+    let count: usize = parts
+        .next()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)?;
+    let active: usize = parts
+        .next()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(invalid)?;
+    if !(1..=MAX_TABS).contains(&count) || active >= count || parts.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(Tabs { count, active })
+}
+
+pub fn save_tabs(dir: &Path, tabs: Tabs) -> std::io::Result<()> {
+    if !(1..=MAX_TABS).contains(&tabs.count) || tabs.active >= tabs.count {
+        return Err(std::io::Error::other("Invalid tab selection."));
+    }
+    atomic_write(
+        dir,
+        TABS_FILE,
+        format!("traypad-tabs-v1\n{} {}\n", tabs.count, tabs.active).as_bytes(),
+    )
+}
 /// Save the zoom size so the next run opens at the same size.
 pub fn save_zoom(dir: &Path, px: i32) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
@@ -151,6 +229,70 @@ mod tests {
         drop(lock);
         save_text(&dir, "new").unwrap();
         assert_eq!(load_text(&dir).unwrap(), "new");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn tabs_keep_legacy_note_and_restore_selection() {
+        let dir = temp_dir("tabs");
+        save_text(&dir, "original first note").unwrap();
+        assert_eq!(
+            load_tabs(&dir).unwrap(),
+            Tabs {
+                count: 1,
+                active: 0
+            }
+        );
+        save_tabs(
+            &dir,
+            Tabs {
+                count: 2,
+                active: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(load_tab(&dir, 1).unwrap(), "");
+        save_tab(&dir, 1, "second note").unwrap();
+        assert_eq!(
+            load_tabs(&dir).unwrap(),
+            Tabs {
+                count: 2,
+                active: 1
+            }
+        );
+        assert_eq!(load_text(&dir).unwrap(), "original first note");
+        assert_eq!(load_tab(&dir, 1).unwrap(), "second note");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_inventory_never_overwrites_notes() {
+        let dir = temp_dir("tab-metadata");
+        save_text(&dir, "keep first").unwrap();
+        save_tab(&dir, 1, "keep second").unwrap();
+        for invalid in [
+            "future 2 1",
+            "traypad-tabs-v1 2 2",
+            "traypad-tabs-v1 13 0",
+            "traypad-tabs-v1 0 0",
+        ] {
+            fs::write(dir.join(TABS_FILE), invalid).unwrap();
+            assert_eq!(
+                load_tabs(&dir).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidData
+            );
+            assert!(save_tabs(
+                &dir,
+                Tabs {
+                    count: 1,
+                    active: 1
+                }
+            )
+            .is_err());
+            assert_eq!(fs::read_to_string(dir.join(TABS_FILE)).unwrap(), invalid);
+            assert_eq!(load_text(&dir).unwrap(), "keep first");
+            assert_eq!(load_tab(&dir, 1).unwrap(), "keep second");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

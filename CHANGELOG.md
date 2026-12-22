@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Color the draggable strip red and hide the vertical scrollbar when idle.
+- Add persistent, unlabeled bottom tabs with a fixed **+** button. The original
+  note remains the first tab.
+
 ## 1.2.2
 
 - Let the taskbar button minimize and restore the frameless editor. Keep
