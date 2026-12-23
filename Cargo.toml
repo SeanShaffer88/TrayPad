@@ -1,8 +1,8 @@
 [package]
 name = "traypad"
-version = "1.4.1"
+version = "1.5.0"
 edition = "2021"
-description = "A bare AMOLED notepad: one black window, no menus, no buttons. Text saves itself."
+description = "A bare AMOLED notepad: anchored black editor, accent strips, and local autosaving tabs."
 license = "MIT"
 
 [profile.release]

@@ -84,3 +84,26 @@ window placement's intentional v1-to-v2 migration must be checked against the
 actual window rectangle, work area and DPI; do not waive preservation or
 silently accept arbitrary changed metadata. No host installation or real
 profile is needed.
+
+
+### Exact staged-runtime hidden predecessor fixture
+
+`Start-HiddenTrayPredecessor.ps1` and `Test-HiddenTrayUpdate.ps1`
+qualify a disposable, offline Windows 11 guest only. Use the unchanged
+public 1.4.1 package, exact same publisher pin and literal mixed-separator
+installation receipt; preselect desktop-off and startup-on with Start Menu on.
+Seed only synthetic note and settings files and provide their exact manifest.
+Run each hidden mode (startup tray and dismissal) from a verified predecessor
+baseline. Verify exact previous and candidate payload/Setup and the two
+calibrated observer hashes, record old/new PID ownership and zero-click
+completion, and independently review initial visible frames. The candidate
+must preserve legacy profile hashes before deliberate graceful exit; after
+exit, only the intended v1-to-v2 placement migration may change, and it must
+match the actual anchored physical rectangle and DPI. Re-run installed Windows
+Settings removal and registered uninstall separately; no installer is
+qualified by source tests alone.
+
+AppWrap 1.16.4 hosted-stage-only provenance permits a private synthetic
+qualification build using `-QualificationOnly`. The ordinary build command
+fails closed until its exact runtime is independently verified in the public
+AppWrap MSI and the pin is updated. The private Setup is not a public release.

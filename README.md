@@ -53,7 +53,7 @@ existing notes and preferences. The editor features from 1.4.0 are unchanged.
 - TrayPad restores the last window position and size. If a display is gone,
   it fits the window inside a current display.
 
-## Next version — anchored editor (in development)
+## 1.5.0 candidate — anchored editor (in development)
 
 - The editor is fixed to the bottom-right corner of the selected monitor’s
   usable work area. The top accent strip resizes vertically; the left strip
@@ -79,8 +79,7 @@ existing notes and preferences. The editor features from 1.4.0 are unchanged.
   the display or work area while the picker is open cancels its unsaved preview.
 
 This section describes source in development, not the 1.4.1 downloads above.
-Native mixed-DPI, work-area changes, actual mouse and keyboard controls,
-installer and upgrade qualification must pass before release.
+The signed AppWrap 1.16.4 exact-class upgrade contract is in a staged-only qualification pin; normal packaging refuses it until the public runtime is verified. Native final candidate, installer and upgrade qualification must pass before release. Physical mixed-DPI monitors remain a separate test from changing one monitor’s scale.
 
 ## Local data (stable 1.4.1)
 
