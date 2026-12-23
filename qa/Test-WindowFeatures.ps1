@@ -1,0 +1,225 @@
+﻿# Guest-only UI qualification for TrayPad 1.4 window and editable Markdown changes.
+# The test creates a synthetic APPDATA root and sends actual mouse/key events in an
+# interactive offline Windows 11 VirtualBox guest. Never run against a live note.
+param(
+ [Parameter(Mandatory)][string]$Exe,
+ [Parameter(Mandatory)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$Sha256,
+ [Parameter(Mandatory)][string]$Scratch,
+ [switch]$Com1
+)
+$ErrorActionPreference='Stop'; $port=$null; $children=@()
+function Need($ok,[string]$why){if(!$ok){throw $why}}
+function WaitFor([scriptblock]$probe,[string]$why,[int]$seconds=14){
+ $clock=[Diagnostics.Stopwatch]::StartNew()
+ do { $value=& $probe; if($value){return $value}; Start-Sleep -Milliseconds 100 }while($clock.Elapsed.TotalSeconds -lt $seconds)
+ throw $why
+}
+function Emit($row){
+ $line='TRAYPAD_FEATURES '+($row|ConvertTo-Json -Depth 5 -Compress)
+ Write-Output $line
+ if($port -and $port.IsOpen){$port.WriteLine($line)}
+}
+try {
+ $bios=Get-ItemProperty 'HKLM:\HARDWARE\DESCRIPTION\System\BIOS'
+ $win=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+ Need ($bios.SystemProductName -ceq 'VirtualBox' -and [int]$win.CurrentBuildNumber -ge 22000 -and [Environment]::UserInteractive) 'Requires a disposable interactive Windows 11 VirtualBox guest.'
+ Need (-not ([Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()|Where-Object {$_.NetworkInterfaceType -in @('Ethernet','Wireless80211')})) 'Remove guest network adapters.'
+ if($Com1){$port=[IO.Ports.SerialPort]::new('COM1',115200);$port.WriteTimeout=3000;$port.Open()}
+ $exe=(Get-Item -LiteralPath $Exe).FullName
+ Need ((Get-FileHash -LiteralPath $exe).Hash -eq $Sha256) 'Executable hash mismatch.'
+ Need (!@(Get-Process TrayPad -ErrorAction SilentlyContinue).Count) 'Another TrayPad process is already running.'
+ $base=Get-Item -LiteralPath $Scratch
+ Need ($base.PSIsContainer -and -not ($base.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'Scratch must be an ordinary guest directory.'
+ Add-Type -AssemblyName Accessibility
+ Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+public static class TrayPadFeaturesNative {
+ [StructLayout(LayoutKind.Sequential)] public struct Rect { public int l,t,r,b; }
+ [DllImport("user32",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
+ [DllImport("user32",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent,IntPtr child,string cls,string title);
+ [DllImport("user32")] public static extern IntPtr GetDlgItem(IntPtr h,int id);
+ [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+ [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
+ [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h);
+ [DllImport("user32",EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr h,int index);
+ [DllImport("user32")] static extern bool GetWindowRect(IntPtr h,out Rect r);
+ [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr h);
+ [DllImport("user32",EntryPoint="PostMessageW")] public static extern bool PostMessage(IntPtr h,uint m,UIntPtr w,IntPtr l);
+ [DllImport("user32")] public static extern bool SetCursorPos(int x,int y);
+ [DllImport("user32")] static extern void mouse_event(uint f,uint dx,uint dy,uint d,UIntPtr e);
+ [DllImport("user32")] static extern void keybd_event(byte vk,byte scan,uint flags,UIntPtr extra);
+ [DllImport("user32")] static extern IntPtr GetDC(IntPtr hwnd);
+ [DllImport("user32")] static extern int ReleaseDC(IntPtr hwnd,IntPtr dc);
+ [DllImport("gdi32")] static extern uint GetPixel(IntPtr dc,int x,int y);
+ [StructLayout(LayoutKind.Sequential)] struct NativePoint {public int x,y;}
+ [DllImport("oleacc")] static extern int AccessibleObjectFromPoint(NativePoint pt,[MarshalAs(UnmanagedType.Interface)] out Accessibility.IAccessible acc,[MarshalAs(UnmanagedType.Struct)] out object child);
+ public static int[] FindMenuItem(IntPtr menu,string wanted){
+   Rect r=Bounds(menu);int x=(r.l+r.r)/2;
+   for(int y=r.t+4;y<r.b-3;y+=4){
+     Accessibility.IAccessible acc;object child;
+     int hr=AccessibleObjectFromPoint(new NativePoint{x=x,y=y},out acc,out child);
+     if(hr<0 || acc==null)continue;
+     try {
+       string name=acc.get_accName(child);
+       if(String.Equals(name,wanted,StringComparison.OrdinalIgnoreCase)){
+         int state=Convert.ToInt32(acc.get_accState(child));
+         return new int[]{x,y,state};
+       }
+     } catch(COMException) {} finally {Marshal.ReleaseComObject(acc);}
+   }
+   return null;
+ }
+ public static bool Owns(IntPtr h,uint want){uint actual;return h!=IntPtr.Zero && GetWindowThreadProcessId(h,out actual)!=0 && actual==want;}
+ public static Rect Bounds(IntPtr h){Rect r;if(!GetWindowRect(h,out r))throw new Exception("No bounds");return r;}
+ public static bool Topmost(IntPtr h){return (GetWindowLongPtr(h,-20).ToInt64() & 8)!=0;}
+ public static void Click(int x,int y){if(!SetCursorPos(x,y))throw new Exception("Pointer move failed");mouse_event(2,0,0,0,UIntPtr.Zero);Thread.Sleep(40);mouse_event(4,0,0,0,UIntPtr.Zero);}
+ public static void DoubleClick(int x,int y){Click(x,y);Thread.Sleep(75);Click(x,y);}
+ public static void MiddleClick(int x,int y){if(!SetCursorPos(x,y))throw new Exception("Pointer move failed");mouse_event(0x20,0,0,0,UIntPtr.Zero);Thread.Sleep(40);mouse_event(0x40,0,0,0,UIntPtr.Zero);}
+ public static void Drag(int x,int y,int ox,int oy){if(!SetCursorPos(x,y))throw new Exception("Pointer move failed");mouse_event(2,0,0,0,UIntPtr.Zero);Thread.Sleep(100);SetCursorPos(x+ox,y+oy);Thread.Sleep(150);mouse_event(4,0,0,0,UIntPtr.Zero);}
+ public static void AppendX(){keybd_event(0x11,0,0,UIntPtr.Zero);keybd_event(0x23,0,1,UIntPtr.Zero);keybd_event(0x23,0,3,UIntPtr.Zero);keybd_event(0x11,0,2,UIntPtr.Zero);keybd_event(0x58,0,0,UIntPtr.Zero);keybd_event(0x58,0,2,UIntPtr.Zero);}
+ public static uint Pixel(int x,int y){IntPtr dc=GetDC(IntPtr.Zero);try {return GetPixel(dc,x,y);} finally{ReleaseDC(IntPtr.Zero,dc);}}
+}
+"@ -ReferencedAssemblies @([Accessibility.IAccessible].Assembly.Location,'System.dll')
+ $trial=(New-Item -ItemType Directory -Path (Join-Path $base.FullName ('traypad-features-'+[guid]::NewGuid().ToString('N').Substring(0,12)))).FullName
+ $appdata=Join-Path $trial 'appdata';$data=(New-Item -ItemType Directory -Path (Join-Path $appdata 'TrayPad')).FullName
+ $note=Join-Path $data 'notes.txt';$place=Join-Path $data 'window.txt';$format=Join-Path $data 'format-1.txt'
+ $source="# Heading`n- **bold** "+[char]::ConvertFromUtf32(0x1f600)+"`n*italic*"
+ [IO.File]::WriteAllText($note,$source,[Text.UTF8Encoding]::new($false))
+ [IO.File]::WriteAllText($place,'traypad-window-v1 119 116 587 369')
+ $initialHash=(Get-FileHash $note).Hash
+ function OpenApp {
+  $si=[Diagnostics.ProcessStartInfo]::new($exe);$si.UseShellExecute=$false;$si.WorkingDirectory=$trial;$si.EnvironmentVariables['APPDATA']=$appdata
+  $p=[Diagnostics.Process]::Start($si);$script:children+=@($p);$p
+ }
+ function OwnedWindow($p){
+  WaitFor {
+   if($p.HasExited){throw 'Owned app exited.'}
+   $h=[TrayPadFeaturesNative]::FindWindow('TrayPadWindow','TrayPad')
+   if([TrayPadFeaturesNative]::Owns($h,[uint32]$p.Id) -and [TrayPadFeaturesNative]::IsWindowVisible($h)){$h}
+  } 'Editor did not appear.'
+ }
+ function CloseApp($p,$h){
+  Need ([TrayPadFeaturesNative]::Owns($h,[uint32]$p.Id)) 'Not owned.'
+  Need ([TrayPadFeaturesNative]::PostMessage($h,0x10,[UIntPtr]::Zero,[IntPtr]::Zero)) 'Close failed.'
+  Need ($p.WaitForExit(8000) -and $p.ExitCode -eq 0) 'Editor did not exit cleanly.'
+ }
+ function Foreground($h){
+  [TrayPadFeaturesNative]::SetForegroundWindow($h)|Out-Null
+  $null=WaitFor {[TrayPadFeaturesNative]::GetForegroundWindow() -eq $h} 'Cannot safely place input in owned editor.'
+ }
+ function RedClick($h){
+  $r=[TrayPadFeaturesNative]::Bounds($h);$dpi=[TrayPadFeaturesNative]::GetDpiForWindow($h)
+  [TrayPadFeaturesNative]::DoubleClick($r.l+60,$r.t+[int][Math]::Ceiling(9*$dpi/96))
+ }
+ function TabClick($h,[int]$id=100){
+  $tab=[TrayPadFeaturesNative]::GetDlgItem($h,$id)
+  Need ([TrayPadFeaturesNative]::IsWindowVisible($tab)) 'First tab unavailable.'
+  $r=[TrayPadFeaturesNative]::Bounds($tab)
+  [TrayPadFeaturesNative]::DoubleClick([int](($r.l+$r.r)/2),[int](($r.t+$r.b)/2))
+ }
+ function MenuSelect($p,$h,[bool]$checked){
+  Need ([TrayPadFeaturesNative]::Owns($h,[uint32]$p.Id)) 'Not owned.'
+  [TrayPadFeaturesNative]::SetCursorPos(600,550)|Out-Null
+  Need ([TrayPadFeaturesNative]::PostMessage($h,0x8001,[UIntPtr]::new(1),[IntPtr]::new(0x205))) 'Cannot open tray popup.'
+  $menu=WaitFor {
+   $m=[TrayPadFeaturesNative]::FindWindow('#32768',$null)
+   if([TrayPadFeaturesNative]::Owns($m,[uint32]$p.Id)){$m}
+  } 'Native TrayPad tray menu did not appear.'
+  # Native MSAA recognizes menu item names, including checks, even when
+  # the managed UIA wrapper cannot enumerate native popup menu children.
+  $item=WaitFor {
+   $value=[TrayPadFeaturesNative]::FindMenuItem($menu,'Always On Top')
+   if($null -ne $value){$value}
+  } 'Always On Top menu item missing from actual popup.' 5
+  Need (([bool]($item[2] -band 0x10)) -eq $checked) 'Menu check state differs from window state.'
+  [TrayPadFeaturesNative]::Click($item[0],$item[1])
+  $null=WaitFor { [TrayPadFeaturesNative]::Topmost($h) -eq !$checked } 'Checking Always On Top did not change window z-order state.'
+  $verified=$true
+  return $verified
+ }
+ $p=OpenApp;$h=OwnedWindow $p; Foreground $h
+ $dpi=[TrayPadFeaturesNative]::GetDpiForWindow($h)
+ Need ($dpi -ge 96) 'Invalid DPI.'
+ Need (![TrayPadFeaturesNative]::Topmost($h)) 'First launch should not force topmost.'
+ $menuCheck1=MenuSelect $p $h $false
+ Emit @{step='menu_on';checked_state=$menuCheck1;topmost=$true}
+ $before=[TrayPadFeaturesNative]::Bounds($h)
+ Foreground $h;RedClick $h
+ $null=WaitFor { $r=[TrayPadFeaturesNative]::Bounds($h); ($r.b-$r.t) -le [Math]::Ceiling(14*$dpi/96) } 'Actual red-strip double-click did not roll up.'
+ $folded=[TrayPadFeaturesNative]::Bounds($h)
+ Need (($folded.r-$folded.l) -eq ($before.r-$before.l)) 'Collapsed width changed.'
+ Need (![TrayPadFeaturesNative]::IsWindowVisible([TrayPadFeaturesNative]::GetDlgItem($h,112))) 'Add tab is visible while rolled.'
+ $red=[TrayPadFeaturesNative]::Pixel($folded.l+50,$folded.t+4)
+ Need ($red -eq 0x003020B0) ('Collapsed strip color differs: '+$red.ToString('X8'))
+ Foreground $h
+ [TrayPadFeaturesNative]::Drag($folded.l+60,$folded.t+5,24,20)
+ $null=WaitFor { $r=[TrayPadFeaturesNative]::Bounds($h); $r.l -ne $folded.l -or $r.t -ne $folded.t } 'Rolled strip cannot move.'
+ Need ([TrayPadFeaturesNative]::PostMessage($h,0x8001,[UIntPtr]::new(1),[IntPtr]::new(0x202))) 'Tray toggle unavailable.'
+ $null=WaitFor {![TrayPadFeaturesNative]::IsWindowVisible($h)} 'Rolled window did not hide.'
+ Need ([TrayPadFeaturesNative]::PostMessage($h,0x8001,[UIntPtr]::new(1),[IntPtr]::new(0x202))) 'Tray toggle unavailable.'
+ $null=WaitFor {[TrayPadFeaturesNative]::IsWindowVisible($h)} 'Rolled window did not show.'
+ $rolledAgain=[TrayPadFeaturesNative]::Bounds($h)
+ Need (($rolledAgain.b-$rolledAgain.t) -eq ($folded.b-$folded.t) -and [TrayPadFeaturesNative]::Topmost($h)) 'Rolled or topmost state changed through hide/show.'
+ Foreground $h
+ RedClick $h
+ $null=WaitFor { $r=[TrayPadFeaturesNative]::Bounds($h); ($r.b-$r.t) -eq ($before.b-$before.t) -and ($r.r-$r.l) -eq ($before.r-$before.l) } 'Second actual double-click did not restore expanded size.'
+ Emit @{step='roll';dpi=$dpi;expanded=($before.b-$before.t);rolled=($folded.b-$folded.t);red=$red.ToString('X8');drag=$true}
+ Foreground $h;TabClick $h
+ $rich=WaitFor {
+  $e=[TrayPadFeaturesNative]::FindWindowEx($h,[IntPtr]::Zero,'RICHEDIT50W',$null)
+  if([TrayPadFeaturesNative]::IsWindowVisible($e)){$e}
+ } 'Actual tab double-click did not open editable Markdown.'
+ Need ((Get-Content $format -Raw).Trim() -eq 'traypad-format-v1 md') 'Markdown mode not persisted.'
+ Need ((Get-FileHash $note).Hash -eq $initialHash) 'Mode toggle rewrote original note.'
+ Foreground $h
+ [TrayPadFeaturesNative]::AppendX()
+ $null=WaitFor { [IO.File]::ReadAllText($note) -ceq ($source+'x') } 'Markdown editor did not save an actual keyboard edit as source.'
+ $editedHash=(Get-FileHash $note).Hash
+ Emit @{step='markdown_edit';source_preserved=$true;keyboard_saved=$true;hash=$editedHash}
+ # Native middle-click closes the only tab; native undo reopens the same note ID.
+ $tab=[TrayPadFeaturesNative]::GetDlgItem($h,100);$r=[TrayPadFeaturesNative]::Bounds($tab)
+ [TrayPadFeaturesNative]::MiddleClick([int](($r.l+$r.r)/2),[int](($r.t+$r.b)/2))
+ $null=WaitFor { [TrayPadFeaturesNative]::IsWindowVisible([TrayPadFeaturesNative]::FindWindowEx($h,[IntPtr]::Zero,'EDIT',$null)) } 'Middle-click did not close Markdown to a new plain tab.'
+ $undo=[TrayPadFeaturesNative]::GetDlgItem($h,113);$r=[TrayPadFeaturesNative]::Bounds($undo)
+ [TrayPadFeaturesNative]::Click([int](($r.l+$r.r)/2),[int](($r.t+$r.b)/2))
+ $null=WaitFor { [TrayPadFeaturesNative]::IsWindowVisible([TrayPadFeaturesNative]::FindWindowEx($h,[IntPtr]::Zero,'RICHEDIT50W',$null)) } 'Undo did not reopen the same Markdown note.'
+ Need ((Get-FileHash $note).Hash -eq $editedHash -and (Get-Content $format -Raw).Trim() -eq 'traypad-format-v1 md') 'Closing/reopening changed source or mode.'
+ Emit @{step='close_undo';mode_preserved=$true;source_preserved=$true}
+ Foreground $h
+ $normal=[TrayPadFeaturesNative]::Bounds($h);RedClick $h
+ $null=WaitFor { $r=[TrayPadFeaturesNative]::Bounds($h); ($r.b-$r.t) -le [Math]::Ceiling(14*$dpi/96) } 'Could not roll up before restart.'
+ CloseApp $p $h
+ Need ((Get-Content $place -Raw).Trim() -eq ("traypad-window-v1 {0} {1} {2} {3}" -f $normal.l,$normal.t,($normal.r-$normal.l),($normal.b-$normal.t))) 'Exit while rolled stored collapsed geometry.'
+ $p=OpenApp;$h=OwnedWindow $p
+ $reopened=[TrayPadFeaturesNative]::Bounds($h)
+ Need ($reopened.l -eq $normal.l -and $reopened.t -eq $normal.t -and ($reopened.r-$reopened.l) -eq ($normal.r-$normal.l) -and ($reopened.b-$reopened.t) -eq ($normal.b-$normal.t)) 'Restart after rolled exit lost expanded geometry.'
+ Emit @{step='rolled_restart';geometry_preserved=$true}
+ Need ([TrayPadFeaturesNative]::Topmost($h)) 'Topmost did not survive restart.'
+ $rich=WaitFor {
+  $e=[TrayPadFeaturesNative]::FindWindowEx($h,[IntPtr]::Zero,'RICHEDIT50W',$null)
+  if([TrayPadFeaturesNative]::IsWindowVisible($e)){$e}
+ } 'Markdown mode did not survive restart.'
+ Need ((Get-FileHash $note).Hash -eq $editedHash) 'Restart rewrote source.'
+ Foreground $h;TabClick $h 101
+ $null=WaitFor {
+  $e=[TrayPadFeaturesNative]::FindWindowEx($h,[IntPtr]::Zero,'EDIT',$null)
+  [TrayPadFeaturesNative]::IsWindowVisible($e)
+ } 'Double-click did not restore plain editable text.'
+ Need ((Get-Content $format -Raw).Trim() -eq 'traypad-format-v1 txt' -and (Get-FileHash $note).Hash -eq $editedHash) 'Plain conversion rewrote source.'
+ Emit @{step='restart_and_plain';topmost_persisted=$true;markdown_persisted=$true;plain_bytes_preserved=$true}
+ $menuCheck2=MenuSelect $p $h $true
+ Emit @{step='menu_off';checked_state=$menuCheck2;topmost=$false}
+ CloseApp $p $h
+ $p=OpenApp;$h=OwnedWindow $p
+ Need (![TrayPadFeaturesNative]::Topmost($h)) 'Disabled topmost did not persist.'
+ Need ([TrayPadFeaturesNative]::IsWindowVisible([TrayPadFeaturesNative]::FindWindowEx($h,[IntPtr]::Zero,'EDIT',$null))) 'Plain mode did not survive restart.'
+ CloseApp $p $h
+ Emit @{pass=$true;exe_sha256=$Sha256;build=$win.CurrentBuildNumber;native_pointer_roll_restore=$true;rolled_drag_hide_show_exit_relaunch=$true;topmost_hide_show=$true;closed_note_format_follows_id=$true;native_pointer_tab_toggle=$true;editable_markdown_keypress_saved=$true;source_preserved=$true;restart_persistence=$true;topmost_menu_check_accessible=($menuCheck1 -and $menuCheck2);physical_mouse=$false}
+} catch {Emit @{pass=$false;message=$_.Exception.Message;line=$_.InvocationInfo.ScriptLineNumber};throw}
+finally {
+ foreach($p in $children){if(!$p.HasExited){$p.Kill();$null=$p.WaitForExit(4000)}}
+ if($port){$port.Dispose()}
+}

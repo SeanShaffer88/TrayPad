@@ -61,7 +61,9 @@ pub unsafe fn remove(window: HWND) {
     Shell_NotifyIconW(NIM_DELETE, &mut data(window));
 }
 
-pub unsafe fn event(window: HWND, id: WPARAM, event: LPARAM, toggle: impl FnOnce()) {
+pub const TOGGLE_TOPMOST: u32 = 0x8003;
+
+pub unsafe fn event(window: HWND, id: WPARAM, event: LPARAM, topmost: bool, toggle: impl FnOnce()) {
     if id != ICON_ID { return; }
     match event {
         WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT => toggle(),
@@ -70,13 +72,19 @@ pub unsafe fn event(window: HWND, id: WPARAM, event: LPARAM, toggle: impl FnOnce
             if GetCursorPos(&mut at) == 0 { return; }
             let menu = CreatePopupMenu();
             if menu.is_null() { return; }
+            let pin = wide("Always On Top");
             let exit = wide("Exit TrayPad");
-            if AppendMenuW(menu, 0, 1, exit.as_ptr()) != 0 {
+            if AppendMenuW(menu, if topmost { 8 } else { 0 }, 2, pin.as_ptr()) != 0
+                && AppendMenuW(menu, 0x800, 0, null_mut()) != 0
+                && AppendMenuW(menu, 0, 1, exit.as_ptr()) != 0 {
                 SetForegroundWindow(window);
                 let chosen = TrackPopupMenu(menu, 0x0102, at.x, at.y, 0, window, null_mut());
                 PostMessageW(window, 0, 0, 0);
                 if chosen == 1 { PostMessageW(window, WM_CLOSE, 0, 0); }
-                else { Shell_NotifyIconW(NIM_SETFOCUS, &mut data(window)); }
+                else {
+                    if chosen == 2 { PostMessageW(window, TOGGLE_TOPMOST, 0, 0); }
+                    Shell_NotifyIconW(NIM_SETFOCUS, &mut data(window));
+                }
             }
             DestroyMenu(menu);
         }

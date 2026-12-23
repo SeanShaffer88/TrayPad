@@ -82,6 +82,9 @@ pub const WS_POPUP: u32 = 0x8000_0000;
 pub const WS_THICKFRAME: u32 = 0x0004_0000;
 pub const WS_SYSMENU: u32 = 0x0008_0000;
 pub const WS_MINIMIZEBOX: u32 = 0x0002_0000;
+pub const CS_DBLCLKS: u32 = 8;
+pub const WS_EX_TOPMOST: u32 = 8;
+pub const WM_NCLBUTTONDBLCLK: u32 = 0x00A3;
 pub const WS_EX_APPWINDOW: u32 = 0x0004_0000;
 pub const WM_SETICON: u32 = 0x0080;
 pub const ICON_SMALL: WPARAM = 0;
@@ -96,6 +99,7 @@ pub const WS_CHILD: u32 = 0x4000_0000;
 pub const WS_VISIBLE: u32 = 0x1000_0000;
 pub const WS_VSCROLL: u32 = 0x0020_0000;
 
+pub const ES_NOOLEDRAGDROP: u32 = 0x0008; // RichEdit only; no foreign objects in source notes.
 pub const ES_MULTILINE: u32 = 0x0004;
 pub const ES_AUTOVSCROLL: u32 = 0x0040;
 pub const ES_WANTRETURN: u32 = 0x1000;
@@ -202,6 +206,7 @@ extern "system" {
     pub fn LoadCursorW(instance: HINSTANCE, name: *const u16) -> HCURSOR;
     pub fn LoadIconW(instance: HINSTANCE, name: *const u16) -> *mut c_void;
     pub fn SetWindowLongPtrW(hwnd: HWND, index: i32, new: isize) -> isize;
+    pub fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
     pub fn LoadImageW(
         instance: HINSTANCE, name: *const u16, image_type: u32, width: i32, height: i32, flags: u32,
     ) -> *mut c_void;
@@ -321,6 +326,7 @@ extern "system" {
 }
 
 pub type SubclassProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM, usize, usize) -> LRESULT;
+pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_MBUTTONDOWN: u32 = 0x0207;
 pub const WM_MBUTTONUP: u32 = 0x0208;
 

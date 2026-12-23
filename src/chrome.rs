@@ -5,8 +5,9 @@ use std::ptr::null_mut;
 pub const FIRST_TAB: usize = 100;
 pub const ADD_TAB: usize = FIRST_TAB + core::MAX_TABS;
 pub const UNDO_TAB: usize = ADD_TAB + 1;
+pub const FORMAT_TAB: usize = 0x101; // Double-click toggles editable Markdown.
 pub const CLOSE_TAB: usize = 0x100; // Private WM_COMMAND notification from a tab.
-pub const RED: u32 = 0x0032_20C3; // #C32032
+pub const RED: u32 = 0x0030_20B0; // #B02030, 3.095:1 on black
 const WHITE: u32 = 0x00FF_FFFF;
 
 pub fn dip(window: HWND, size: i32) -> i32 {
@@ -92,6 +93,20 @@ impl Bar {
         ShowWindow(self.add, SW_SHOWNOACTIVATE);
     }
 
+    pub unsafe fn set_format(self, position: usize, markdown: bool) {
+        if let Some(&button) = self.tabs.get(position) {
+            let label = format!("Note tab {} ({}; double-click to change format)", position + 1, if markdown { "Markdown" } else { "plain text" });
+            SetWindowTextW(button, wide(&label).as_ptr());
+            InvalidateRect(button, null_mut(), 0);
+        }
+    }
+
+    pub unsafe fn hide(self) {
+        for button in self.tabs.into_iter().chain([self.add, self.undo]) {
+            ShowWindow(button, SW_HIDE);
+        }
+    }
+
     pub fn owns(self, id: usize, control: HWND, count: usize) -> bool {
         (id == ADD_TAB && control == self.add)
             || (id == UNDO_TAB && control == self.undo)
@@ -109,6 +124,14 @@ unsafe extern "system" fn middle_click(
     parent: usize,
 ) -> LRESULT {
     match msg {
+        WM_LBUTTONDBLCLK => {
+            // Owner-drawn tab has no text label. The native first click selects
+            // the note, and double-click toggles its own format using its tab ID.
+            // Release any native button capture before sending the command.
+            if GetCapture() == button { ReleaseCapture(); }
+            SendMessageW(parent as HWND, WM_COMMAND, id | (FORMAT_TAB << 16), button as LPARAM);
+            0
+        }
         WM_MBUTTONDOWN => {
             SetCapture(button);
             0
@@ -147,7 +170,7 @@ pub unsafe fn fill(dc: HDC, rect: &Rect, color: u32) {
     }
 }
 
-pub unsafe fn paint_button(draw: &DrawItemStruct, active: usize) {
+pub unsafe fn paint_button(draw: &DrawItemStruct, active: usize, markdown: bool) {
     let Rect {
         left,
         top,
@@ -255,6 +278,14 @@ pub unsafe fn paint_button(draw: &DrawItemStruct, active: usize) {
             },
             WHITE,
         );
+        // Tiny white dot distinguishes Markdown without adding tab labels or
+        // changing the owner's red active line / white separators.
+        if markdown {
+            let center = (left + right) / 2;
+            let y = (top + bottom) / 2;
+            let radius = dip(draw.window, 2);
+            fill(draw.dc, &Rect { left: center-radius, top: y-radius, right: center+radius, bottom: y+radius }, WHITE);
+        }
         if draw.control_id as usize == FIRST_TAB + active {
             fill(
                 draw.dc,
