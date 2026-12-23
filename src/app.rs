@@ -1021,6 +1021,21 @@ mod tests {
             assert_eq!(rich::text(blank.edit,true).unwrap(),"");
             assert_ne!(GetWindowLongPtrW(blank.edit,-16) as u32 & ES_NOOLEDRAGDROP,0);
             destroy_pane(blank);
+            // Larger than the style parser's budget, but never truncated by the
+            // native editor. The preview omits costly styling, not source bytes.
+            let large = "# Big note\n".to_owned() + &("x".repeat(96)+"\n").repeat(5500);
+            let large_plain=create_pane(hwnd,large.clone(),false,core::DEFAULT_FONT_PX).unwrap();
+            assert!(large_plain.saved.replace("\r\n","\n")==large);
+            destroy_pane(large_plain);
+            let large_md=create_pane(hwnd,large.clone(),true,core::DEFAULT_FONT_PX).unwrap();
+            // This standalone pane has not joined STATE; restore its native proc for direct reads.
+            SetWindowLongPtrW(large_md.edit,GWLP_WNDPROC,large_md.old_proc);
+            assert!(rich::text(large_md.edit,false).unwrap().replace('\r',"\n")==large);
+            let end=rich::text(large_md.edit,false).unwrap().encode_utf16().count();
+            SendMessageW(large_md.edit,EM_SETSEL,end,end as LPARAM);
+            SendMessageW(large_md.edit,0xc2,1,wide("z").as_ptr() as LPARAM);
+            assert!(rich::text(large_md.edit,false).unwrap().ends_with('z'));
+            destroy_pane(large_md);
             let bar = chrome::Bar::create(hwnd, instance).unwrap();
             let scroll_cover = CreateWindowExW(0, wide("STATIC").as_ptr(), null_mut(),
                 WS_CHILD, 0, 0, 1, 1, hwnd, null_mut(), instance, null_mut());
