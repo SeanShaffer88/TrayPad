@@ -6,6 +6,10 @@
 //! the TrayVault way.
 
 mod core;
+#[cfg(any(windows,test))]
+mod markdown;
+#[cfg(windows)]
+mod rich;
 #[cfg(any(windows, test))]
 mod window_layout;
 

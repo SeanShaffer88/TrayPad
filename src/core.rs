@@ -80,6 +80,37 @@ const MAX_NOTES: usize = 16_384;
 const MAX_TAB_BYTES: usize = 128 * 1024;
 const TABS_FILE: &str = "tabs.txt";
 
+const PIN_FILE: &str = "topmost.txt";
+
+pub fn load_topmost(dir: &Path) -> bool {
+    use std::io::Read;
+    let mut text = String::new();
+    fs::File::open(dir.join(PIN_FILE))
+        .and_then(|file| file.take(32).read_to_string(&mut text))
+        .is_ok() && text.trim() == "traypad-topmost-v1 on"
+}
+
+pub fn save_topmost(dir: &Path, enabled: bool) -> std::io::Result<()> {
+    atomic_write(dir, PIN_FILE, if enabled { b"traypad-topmost-v1 on\n" } else { b"traypad-topmost-v1 off\n" })
+}
+
+// Mode is separate from note contents and the v2 tab inventory. Older versions
+// can still open every source note; switching mode never renames its file.
+fn format_name(id: usize) -> String { format!("format-{}.txt", id + 1) }
+
+pub fn load_markdown(dir: &Path, id: usize) -> bool {
+    use std::io::Read;
+    let mut text = String::new();
+    fs::File::open(dir.join(format_name(id)))
+        .and_then(|file| file.take(32).read_to_string(&mut text))
+        .is_ok() && text.trim() == "traypad-format-v1 md"
+}
+
+pub fn save_markdown(dir: &Path, id: usize, markdown: bool) -> std::io::Result<()> {
+    atomic_write(dir, &format_name(id), if markdown { b"traypad-format-v1 md\n" } else { b"traypad-format-v1 txt\n" })
+}
+
+
 fn note_name(index: usize) -> String {
     if index == 0 {
         NOTE_FILE.to_owned()
@@ -311,6 +342,29 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!("traypad-test-{tag}-{stamp}"))
+    }
+
+    #[test]
+    fn format_and_pin_roundtrip_without_touching_notes_or_old_index() {
+        let dir=temp_dir("modes");
+        save_text(&dir,"hello\nworld\n").unwrap();
+        let old=Tabs::default();
+        save_tabs(&dir,&old).unwrap();
+        let before=fs::read(dir.join(TABS_FILE)).unwrap();
+        assert!(!load_topmost(&dir));
+        assert!(!load_markdown(&dir,0));
+        save_topmost(&dir,true).unwrap();
+        save_markdown(&dir,0,true).unwrap();
+        assert!(load_topmost(&dir));
+        assert!(load_markdown(&dir,0));
+        assert!(!load_markdown(&dir,1));
+        save_topmost(&dir,false).unwrap();
+        save_markdown(&dir,0,false).unwrap();
+        assert!(!load_topmost(&dir));
+        assert!(!load_markdown(&dir,0));
+        assert_eq!(fs::read(dir.join(TABS_FILE)).unwrap(),before);
+        assert_eq!(load_text(&dir).unwrap(),"hello\nworld\n");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

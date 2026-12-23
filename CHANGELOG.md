@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0
+
+- Add a remembered Always On Top option to the tray menu.
+- Double-click the darker red drag strip to roll the window up or restore its
+  expanded dimensions; keep the expanded position and size on disk.
+- Double-click a tab to toggle editable Markdown styling. Note source, storage
+  paths and existing tab inventory remain unchanged.
+
 ## 1.3.0
 
 - Color the draggable strip red and hide the vertical scrollbar when idle.

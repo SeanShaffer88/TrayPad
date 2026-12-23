@@ -1,11 +1,11 @@
 //! Win32 editor, local note tabs, and tray lifecycle.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::ptr::null_mut;
 
-use crate::{chrome, core, tray};
+use crate::{chrome, core, rich, tray};
 use std::time::{Duration, Instant};
 use crate::win32::*;
 use crate::window_layout::{self, Bounds};
@@ -22,6 +22,8 @@ struct Pane {
     edit: HWND,
     old_proc: isize,
     saved: String,
+    markdown: bool,
+    lf_only: bool,
 }
 
 struct State {
@@ -29,6 +31,7 @@ struct State {
     edit: HWND,
     panes: BTreeMap<usize, Pane>,
     tabs: core::Tabs,
+    markdown_ids: BTreeSet<usize>,
     bar: chrome::Bar,
     scroll_cover: HWND,
     scroll_until: Option<Instant>,
@@ -40,6 +43,9 @@ struct State {
     tray_ready: bool,
     taskbar_created: u32,
     normal_bounds: Bounds,
+    normal_dpi: u32,
+    rolled: bool,
+    topmost: bool,
 }
 
 thread_local! {
@@ -68,13 +74,17 @@ fn apply_font(px: i32) {
     }
     let state = with_state(|s| {
         s.font_px = px;
-        let editors: Vec<_> = s.panes.values().map(|pane| pane.edit).collect();
+        let editors: Vec<_> = s.panes.values().map(|pane| (pane.edit, pane.markdown)).collect();
         (editors, std::mem::replace(&mut s.font, new_font))
     });
     unsafe {
         if let Some((editors, old)) = state {
-            for edit in editors {
-                SendMessageW(edit, WM_SETFONT, new_font as WPARAM, 1);
+            for (edit, markdown) in editors {
+                if markdown {
+                    let _ = rich::restyle(edit, px);
+                } else {
+                    SendMessageW(edit, WM_SETFONT, new_font as WPARAM, 1);
+                }
             }
             if !old.is_null() {
                 DeleteObject(old);
@@ -86,6 +96,13 @@ fn apply_font(px: i32) {
 }
 
 fn editor_text(edit: HWND) -> std::io::Result<String> {
+    if with_state(|s| s.panes.values().find(|p| p.edit == edit).is_some_and(|p| p.markdown)).unwrap_or(false) {
+        return unsafe { rich::text(edit, true) };
+    }
+    plain_editor_text(edit)
+}
+
+fn plain_editor_text(edit: HWND) -> std::io::Result<String> {
     unsafe {
         // A zero result can also mean a valid empty note.
         SetLastError(0);
@@ -111,7 +128,9 @@ fn save_now() -> std::io::Result<()> {
     let text = editor_text(edit)?;
     let changed = with_state(|s| s.panes.get(&index).is_some_and(|pane| pane.saved != text));
     if changed == Some(true) {
-        core::save_tab(&dir, index, &text)?;
+        let lf = with_state(|s| s.panes.get(&index).is_some_and(|p| p.lf_only)).unwrap_or(false);
+        let stored = if lf { text.replace("\r\n", "\n") } else { text.clone() };
+        core::save_tab(&dir, index, &stored)?;
         with_state(|s| {
             if let Some(pane) = s.panes.get_mut(&index) {
                 pane.saved = text;
@@ -137,7 +156,9 @@ fn change_zoom(px: i32) {
 unsafe fn show_editor(hwnd: HWND) {
     ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
     SetForegroundWindow(hwnd);
-    if let Some(edit) = with_state(|s| s.edit) { SetFocus(edit); }
+    if let Some((edit, rolled)) = with_state(|s| (s.edit, s.rolled)) {
+        SetFocus(if rolled { hwnd } else { edit });
+    }
 }
 
 unsafe fn hide_editor(hwnd: HWND) {
@@ -171,28 +192,59 @@ fn tab_key(msg: u32, key: WPARAM) -> bool {
         && unsafe { GetKeyState(VK_CONTROL) < 0 && GetKeyState(0x12) >= 0 }
 }
 
-unsafe fn create_pane(hwnd: HWND, text: String) -> std::io::Result<Pane> {
+unsafe fn create_pane(hwnd: HWND, text: String, markdown: bool, px: i32) -> std::io::Result<Pane> {
+    if markdown && !rich::class_available() {
+        return Err(std::io::Error::other("Windows Markdown editor is unavailable."));
+    }
     let edit = CreateWindowExW(
-        0, wide("EDIT").as_ptr(), null_mut(),
+        0, wide(if markdown { "RICHEDIT50W" } else { "EDIT" }).as_ptr(), null_mut(),
         WS_CHILD | WS_CLIPSIBLINGS | WS_VSCROLL | ES_MULTILINE
-            | ES_AUTOVSCROLL | ES_WANTRETURN | ES_NOHIDESEL,
+            | ES_AUTOVSCROLL | ES_WANTRETURN | ES_NOHIDESEL
+            | if markdown { ES_NOOLEDRAGDROP } else { 0 },
         0, 0, 760, 540, hwnd, null_mut(), GetModuleHandleW(null_mut()), null_mut(),
     );
     if edit.is_null() {
         return Err(std::io::Error::last_os_error());
     }
     SetWindowTheme(edit, wide("DarkMode_Explorer").as_ptr(), null_mut());
-    SendMessageW(edit, EM_SETMARGINS, (EC_LEFTMARGIN | EC_RIGHTMARGIN) as WPARAM, (8 | (8 << 16)) as LPARAM);
-    if SetWindowTextW(edit, wide(&text).as_ptr()) == 0 || editor_text(edit).as_ref().ok() != Some(&text) {
+    if markdown { rich::initialize(edit); }
+    else { SendMessageW(edit, EM_SETMARGINS, (EC_LEFTMARGIN | EC_RIGHTMARGIN) as WPARAM, (8 | (8 << 16)) as LPARAM); }
+    let lf_only = !text.contains('\r') && text.contains('\n');
+    let normalize_lines = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+    // Both Win32 controls can normalize line breaks. Compare logical text, not
+    // a line-ending representation, and remember what the control actually read.
+    // An unchanged tab never rewrites its original on-disk bytes.
+    let displayed = if SetWindowTextW(edit, wide(&text).as_ptr()) != 0 {
+        if markdown { rich::text(edit, true).ok() } else { plain_editor_text(edit).ok() }
+    } else { None };
+    let Some(saved) = displayed.filter(|value| normalize_lines(value) == normalize_lines(&text)) else {
         DestroyWindow(edit);
         return Err(std::io::Error::other("TrayPad could not display the entire note."));
+    };
+    if markdown {
+        if let Err(err) = rich::restyle(edit, px) { DestroyWindow(edit); return Err(err); }
+        rich::clear_initial_undo(edit);
     }
     let old_proc = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const std::ffi::c_void as isize);
     if old_proc == 0 {
         DestroyWindow(edit);
         return Err(std::io::Error::other("TrayPad could not initialize the editor."));
     }
-    Ok(Pane { edit, old_proc, saved: text })
+    Ok(Pane { edit, old_proc, saved, markdown, lf_only })
+}
+
+// A user's source note remains accessible even if the inbox rich control or
+// its temporary syntax formatter fails. Do not change the saved mode on fallback.
+unsafe fn create_stored_pane(hwnd: HWND,text: String,markdown:bool,px:i32)->std::io::Result<Pane> {
+    if !markdown {return create_pane(hwnd,text,false,px);}
+    match create_pane(hwnd,text.clone(),true,px) {
+        Ok(pane)=>Ok(pane),
+        Err(err)=>{
+            let pane=create_pane(hwnd,text,false,px)?;
+            storage_message(hwnd,&format!("Markdown formatting is unavailable. Your note is open as plain text; source and saved format are unchanged.\n\n{err}"));
+            Ok(pane)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -201,6 +253,7 @@ enum TabAction {
     Add,
     Close(usize),
     Undo,
+    Format(usize),
 }
 
 unsafe fn destroy_pane(pane: Pane) {
@@ -209,8 +262,12 @@ unsafe fn destroy_pane(pane: Pane) {
 }
 
 unsafe fn apply_tab_action(hwnd: HWND, action: TabAction) -> std::io::Result<()> {
-    let Some((dir, old, current, font)) = with_state(|s| {
-        (s.dir.clone(), s.edit, s.tabs.clone(), s.font)
+    if let TabAction::Format(position) = action {
+        apply_tab_action(hwnd, TabAction::Select(position))?;
+        return toggle_format(hwnd);
+    }
+    let Some((dir, old, current, font, px)) = with_state(|s| {
+        (s.dir.clone(), s.edit, s.tabs.clone(), s.font, s.font_px)
     }) else { return Ok(()); };
     let mut tabs = current.clone();
     let closed = match action {
@@ -218,6 +275,7 @@ unsafe fn apply_tab_action(hwnd: HWND, action: TabAction) -> std::io::Result<()>
         TabAction::Add => { tabs.add()?; None }
         TabAction::Close(position) => Some(tabs.close(position)?),
         TabAction::Undo => { tabs.undo_close(); None }
+        TabAction::Format(_) => unreachable!(),
     };
     if tabs == current { SetFocus(old); return Ok(()); }
     // Flush the live note before changing selection or hiding any tab. A
@@ -227,7 +285,7 @@ unsafe fn apply_tab_action(hwnd: HWND, action: TabAction) -> std::io::Result<()>
     let id = tabs.active_id();
     let existing = with_state(|s| s.panes.get(&id).map(|pane| pane.edit)).flatten();
     let next = if existing.is_none() {
-        Some(create_pane(hwnd, core::load_tab(&dir, id)?)?)
+        Some(create_stored_pane(hwnd, core::load_tab(&dir, id)?, core::load_markdown(&dir, id), px)?)
     } else { None };
     let is_new = next.is_some();
     let target = existing.or_else(|| next.as_ref().map(|pane| pane.edit))
@@ -237,7 +295,10 @@ unsafe fn apply_tab_action(hwnd: HWND, action: TabAction) -> std::io::Result<()>
         return Err(err);
     }
     let dropped = with_state(|s| {
-        if let Some(pane) = next { s.panes.insert(id, pane); }
+        if let Some(pane) = next {
+            if pane.markdown { s.markdown_ids.insert(id); } else { s.markdown_ids.remove(&id); }
+            s.panes.insert(id, pane);
+        }
         s.edit = target;
         s.tabs = tabs;
         if old != target { s.scroll_until = None; }
@@ -246,11 +307,75 @@ unsafe fn apply_tab_action(hwnd: HWND, action: TabAction) -> std::io::Result<()>
     if old != target {
         KillTimer(hwnd, SCROLL_TIMER);
         ShowWindow(old, SW_HIDE);
-        if is_new && !font.is_null() { SendMessageW(target, WM_SETFONT, font as WPARAM, 0); }
+        if is_new && !font.is_null() && !with_state(|s| s.markdown_ids.contains(&id)).unwrap_or(false) {
+            SendMessageW(target, WM_SETFONT, font as WPARAM, 0);
+        }
     }
     if let Some(pane) = dropped { destroy_pane(pane); }
     layout_editor(hwnd, target);
     ShowWindow(target, SW_SHOWNOACTIVATE);
+    update_scroll_cover(target);
+    SetFocus(target);
+    Ok(())
+}
+
+// Translate caret offsets between standard EDIT (CRLF) and RichEdit's raw
+// CR-only paragraph positions without ever changing the text being saved.
+fn logical_index(source: &str, index: u32) -> u32 {
+    let units: Vec<u16> = source.encode_utf16().collect();
+    let mut position=0;
+    let mut logical=0;
+    while position < (index as usize).min(units.len()) {
+        if units[position]==13 && units.get(position+1)==Some(&10) { position+=2; }
+        else { position+=1; }
+        logical+=1;
+    }
+    logical
+}
+fn native_index(source: &str, logical: u32) -> u32 {
+    let units: Vec<u16> = source.encode_utf16().collect();
+    let mut position=0;
+    for _ in 0..logical {
+        if position>=units.len() { break; }
+        if units[position]==13 && units.get(position+1)==Some(&10) { position+=2; }
+        else { position+=1; }
+    }
+    position as u32
+}
+
+unsafe fn toggle_format(hwnd: HWND) -> std::io::Result<()> {
+    let Some((dir,id,old,markdown,font,px)) = with_state(|s|
+        (s.dir.clone(),s.tabs.active_id(),s.edit,s.markdown_ids.contains(&s.tabs.active_id()),s.font,s.font_px))
+        else { return Ok(()); };
+    save_now()?;
+    // Persist pending text before replacing the control. The original bytes
+    // are reloaded, not regenerated from a formatted or rendered representation.
+    let from=if markdown { rich::text(old,false)? } else { plain_editor_text(old)? };
+    let (mut start,mut end)=(0u32,0u32);
+    SendMessageW(old,0xb0,&mut start as *mut _ as WPARAM,&mut end as *mut _ as LPARAM);
+    let first_line=SendMessageW(old,EM_GETFIRSTVISIBLELINE,0,0);
+    let pane=create_pane(hwnd,core::load_tab(&dir,id)?,!markdown,px)?;
+    let target=pane.edit;
+    let to=if pane.markdown { rich::text(target,false) } else { plain_editor_text(target) };
+    let to=match to { Ok(text)=>text,Err(err)=>{destroy_pane(pane);return Err(err);} };
+    if let Err(err)=core::save_markdown(&dir,id,!markdown) {destroy_pane(pane);return Err(err);}
+    let replaced=with_state(|s| {
+        s.edit=target;
+        if markdown { s.markdown_ids.remove(&id); } else { s.markdown_ids.insert(id); }
+        s.scroll_until=None;
+        s.panes.insert(id,pane)
+    }).flatten();
+    KillTimer(hwnd,SAVE_TIMER);
+    KillTimer(hwnd,SCROLL_TIMER);
+    ShowWindow(old,SW_HIDE);
+    if let Some(replaced)=replaced {destroy_pane(replaced);}
+    if markdown && !font.is_null() {SendMessageW(target,WM_SETFONT,font as WPARAM,0);}
+    layout_editor(hwnd,target);
+    ShowWindow(target,SW_SHOWNOACTIVATE);
+    SendMessageW(target,EM_SETSEL,native_index(&to,logical_index(&from,start)) as WPARAM,
+        native_index(&to,logical_index(&from,end)) as LPARAM);
+    let current=SendMessageW(target,EM_GETFIRSTVISIBLELINE,0,0);
+    SendMessageW(target,0xb6,0,first_line-current); // EM_LINESCROLL
     update_scroll_cover(target);
     SetFocus(target);
     Ok(())
@@ -265,7 +390,7 @@ unsafe fn run_tab_action(hwnd: HWND, action: TabAction) {
 
 unsafe fn update_scroll_cover(edit: HWND) {
     let Some((window, cover, scrolling)) = with_state(|s| {
-        (s.window, s.scroll_cover, s.edit != edit || s.scroll_until.is_some())
+        (s.window, s.scroll_cover, s.rolled || s.edit != edit || s.scroll_until.is_some())
     }) else { return; };
     if scrolling || IsIconic(window) != 0 {
         ShowWindow(cover, SW_HIDE);
@@ -298,12 +423,22 @@ unsafe fn show_scrollbar(edit: HWND) {
     }
 }
 
+unsafe fn plain_paste_key(msg:u32,key:WPARAM)->bool {
+    msg==WM_KEYDOWN && ((key==0x56 && GetKeyState(VK_CONTROL)<0 && GetKeyState(0x12)>=0)
+        || (key==0x2d && GetKeyState(0x10)<0))
+}
+
 unsafe extern "system" fn edit_proc(
     hwnd: HWND,
     msg: u32,
     w: WPARAM,
     l: LPARAM,
 ) -> LRESULT {
+    let markdown=with_state(|s| s.panes.values().find(|p| p.edit==hwnd).is_some_and(|p|p.markdown)).unwrap_or(false);
+    if markdown && (msg==0x0302 || msg==WM_CHAR && w==22 || plain_paste_key(msg,w)) {
+        rich::paste_plain(hwnd);
+        return 0;
+    }
     if reset_zoom_key(msg, w) {
         change_zoom(core::DEFAULT_FONT_PX);
         update_scroll_cover(hwnd);
@@ -367,14 +502,26 @@ fn resize_margin(hwnd: HWND) -> (i32, i32) {
 }
 
 unsafe fn layout_editor(hwnd: HWND, edit: HWND) {
+    if let Some((true, bar, cover)) = with_state(|s| (s.rolled, s.bar, s.scroll_cover)) {
+        ShowWindow(edit, SW_HIDE);
+        ShowWindow(cover, SW_HIDE);
+        bar.hide();
+        InvalidateRect(hwnd, null_mut(), 0);
+        return;
+    }
     let (edge, top) = resize_margin(hwnd);
     let mut rect = Rect::default();
     if GetClientRect(hwnd, &mut rect) != 0 {
         let bar_height = chrome::dip(hwnd, 30);
         MoveWindow(edit, edge, top, (rect.right - 2 * edge).max(1),
                    (rect.bottom - top - edge - bar_height).max(1), 1);
-        if let Some((bar, count, can_undo)) = with_state(|s| (s.bar, s.tabs.count(), s.tabs.can_undo())) {
+        if let Some((bar, count, can_undo, formats, markdown)) = with_state(|s| {
+            let formats: Vec<_>=(0..s.tabs.count()).map(|i|s.tabs.id(i).is_some_and(|id|s.markdown_ids.contains(&id))).collect();
+            (s.bar, s.tabs.count(), s.tabs.can_undo(),formats,s.markdown_ids.contains(&s.tabs.active_id()))
+        }) {
             bar.layout(hwnd, rect.right, rect.bottom, edge, count, can_undo);
+            for (position,mode) in formats.into_iter().enumerate(){bar.set_format(position,mode);}
+            if markdown {rich::margins(edit,8);}
         }
         update_scroll_cover(edit);
         InvalidateRect(hwnd, null_mut(), 0);
@@ -382,6 +529,7 @@ unsafe fn layout_editor(hwnd: HWND, edit: HWND) {
 }
 
 unsafe fn hit_test(hwnd: HWND, point: LPARAM) -> LRESULT {
+    if with_state(|s| s.rolled).unwrap_or(false) { return HTCAPTION; }
     let mut rect = Rect::default();
     if GetWindowRect(hwnd, &mut rect) == 0 {
         return HTCLIENT;
@@ -414,9 +562,71 @@ unsafe fn capture_normal_bounds(hwnd: HWND) {
         let width = r.right.saturating_sub(r.left);
         let height = r.bottom.saturating_sub(r.top);
         if width > 0 && height > 0 {
-            with_state(|s| s.normal_bounds = Bounds { x: r.left, y: r.top, width, height });
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            with_state(|s| {
+                s.normal_bounds.x = r.left;
+                s.normal_bounds.y = r.top;
+                if !s.rolled {
+                    s.normal_dpi = dpi;
+                    s.normal_bounds.width = width;
+                    s.normal_bounds.height = height;
+                }
+            });
         }
     }
+}
+
+fn roll_height(hwnd: HWND) -> i32 {
+    resize_margin(hwnd).1
+}
+
+unsafe fn toggle_roll(hwnd: HWND) {
+    if IsIconic(hwnd) != 0 { return; }
+    capture_normal_bounds(hwnd);
+    let Some((rolled, normal, edit)) = with_state(|s| (s.rolled, s.normal_bounds, s.edit)) else { return; };
+    if !rolled {
+        if let Err(err) = save_now() {
+            storage_message(hwnd, &format!("TrayPad could not save your note. Your edits are still open.\n\n{err}"));
+            return;
+        }
+    }
+    let target = if rolled {
+        work_area(Some(normal)).map(|work| window_layout::fit(Some(normal), work)).unwrap_or(normal)
+    } else { Bounds { height: roll_height(hwnd), ..normal } };
+    with_state(|s| { s.rolled = !rolled; s.scroll_until = None; });
+    KillTimer(hwnd, SCROLL_TIMER);
+    if SetWindowPos(hwnd, null_mut(), target.x, target.y, target.width, target.height, SWP_NOACTIVATE | 0x0004) == 0 {
+        with_state(|s| { s.rolled = rolled; s.normal_bounds = normal; });
+        layout_editor(hwnd, edit);
+        if !rolled { ShowWindow(edit,SW_SHOWNOACTIVATE); }
+        storage_message(hwnd, "TrayPad could not change the window height.");
+        return;
+    }
+    layout_editor(hwnd, edit);
+    if rolled {
+        ShowWindow(edit, SW_SHOWNOACTIVATE);
+        update_scroll_cover(edit);
+        SetFocus(edit);
+    } else { SetFocus(hwnd); }
+    remember_window(hwnd);
+}
+
+unsafe fn toggle_topmost(hwnd: HWND) {
+    let Some((before, dir)) = with_state(|s| (s.topmost, s.dir.clone())) else { return; };
+    let z_order = |enabled| (if enabled { -1isize } else { -2isize }) as HWND;
+    if SetWindowPos(hwnd, z_order(!before), 0, 0, 0, 0, SWP_NOACTIVATE | 0x0001 | 0x0002) == 0 {
+        storage_message(hwnd, "TrayPad could not change Always On Top.");
+        return;
+    }
+    if let Err(err) = core::save_topmost(&dir, !before) {
+        if SetWindowPos(hwnd, z_order(before), 0, 0, 0, 0, SWP_NOACTIVATE | 0x0001 | 0x0002)==0 {
+            let actual=GetWindowLongPtrW(hwnd,-20) as u32 & WS_EX_TOPMOST !=0;
+            with_state(|s|s.topmost=actual);
+        }
+        storage_message(hwnd, &format!("TrayPad could not save Always On Top.\n\n{err}"));
+        return;
+    }
+    with_state(|s| s.topmost = !before);
 }
 
 unsafe fn remember_window(hwnd: HWND) {
@@ -455,12 +665,15 @@ unsafe extern "system" fn window_proc(
     match msg {
         tray::SHOW => { show_editor(hwnd); 0 }
         tray::CALLBACK => {
-            tray::event(hwnd, w, l, || {
+            let topmost = with_state(|s| s.topmost).unwrap_or(false);
+            tray::event(hwnd, w, l, topmost, || {
                 if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 { show_editor(hwnd); }
                 else { hide_editor(hwnd); }
             });
             0
         }
+        tray::TOGGLE_TOPMOST => { toggle_topmost(hwnd); 0 }
+        WM_NCLBUTTONDBLCLK if w as LRESULT == HTCAPTION => { toggle_roll(hwnd); 0 }
         WM_NCCALCSIZE => 0, // Keep Win32 tracking, but give the full window to the black client.
         WM_NCHITTEST => hit_test(hwnd, l),
         // The resize style is for tracking only. Do not let the system paint its frame.
@@ -469,7 +682,7 @@ unsafe extern "system" fn window_proc(
         WM_GETMINMAXINFO => {
             let bounds = &mut *(l as *mut MinMaxInfo);
             bounds.min_track.x = window_layout::MIN_WIDTH;
-            bounds.min_track.y = window_layout::MIN_HEIGHT;
+            bounds.min_track.y = if with_state(|s| s.rolled).unwrap_or(false) { roll_height(hwnd) } else { window_layout::MIN_HEIGHT };
             0
         }
         WM_WINDOWPOSCHANGED => {
@@ -485,8 +698,20 @@ unsafe extern "system" fn window_proc(
         }
         WM_DPICHANGED => {
             let suggested = &*(l as *const Rect);
+            let new_dpi=(w as u32 & 0xffff).max(96);
+            let rolled = with_state(|s| {
+                if s.rolled {
+                    // Preserve expanded logical dimensions across monitor scaling
+                    // changes even though only the narrow strip is currently visible.
+                    let scale=|value:i32| ((i64::from(value)*i64::from(new_dpi)+i64::from(s.normal_dpi.max(96))/2)/i64::from(s.normal_dpi.max(96))).clamp(1,32768) as i32;
+                    s.normal_bounds.width=scale(s.normal_bounds.width);
+                    s.normal_bounds.height=scale(s.normal_bounds.height);
+                    s.normal_dpi=new_dpi;
+                }
+                s.rolled
+            }).unwrap_or(false);
             SetWindowPos(hwnd, null_mut(), suggested.left, suggested.top,
-                suggested.right - suggested.left, suggested.bottom - suggested.top, SWP_NOACTIVATE | 0x0004);
+                suggested.right - suggested.left, if rolled { (13*new_dpi as i32+95)/96 } else { suggested.bottom - suggested.top }, SWP_NOACTIVATE | 0x0004);
             if let Some(edit) = with_state(|s| s.edit) { layout_editor(hwnd, edit); }
             0
         }
@@ -496,7 +721,10 @@ unsafe extern "system" fn window_proc(
             let (edge, top) = resize_margin(hwnd);
             let mut client = Rect::default();
             if !dc.is_null() && GetClientRect(hwnd, &mut client) != 0 {
-                chrome::fill(dc, &Rect { left: edge, top: edge, right: client.right-edge, bottom: top }, chrome::RED);
+                let strip = if with_state(|s| s.rolled).unwrap_or(false) { client } else {
+                    Rect { left: edge, top: edge, right: client.right-edge, bottom: top }
+                };
+                chrome::fill(dc, &strip, chrome::RED);
             }
             EndPaint(hwnd, &paint);
             0
@@ -504,16 +732,19 @@ unsafe extern "system" fn window_proc(
         WM_DRAWITEM => {
             if let Some(draw) = (l as *const DrawItemStruct).as_ref() {
                 if let Some(active) = with_state(|s| {
-                    s.bar.owns(draw.control_id as usize, draw.window, s.tabs.count()).then_some(s.tabs.active_position())
+                    s.bar.owns(draw.control_id as usize, draw.window, s.tabs.count()).then(|| {
+                        let position=(draw.control_id as usize).saturating_sub(chrome::FIRST_TAB);
+                        (s.tabs.active_position(),s.tabs.id(position).is_some_and(|id|s.markdown_ids.contains(&id)))
+                    })
                 }).flatten() {
-                    chrome::paint_button(draw, active);
+                    chrome::paint_button(draw, active.0, active.1);
                     return 1;
                 }
             }
             0
         }
         WM_SETFOCUS => {
-            if let Some(edit) = with_state(|s| s.edit) {
+            if let Some((edit, false)) = with_state(|s| (s.edit, s.rolled)) {
                 SetFocus(edit);
             }
             0
@@ -524,7 +755,7 @@ unsafe extern "system" fn window_proc(
             if is_edit && code == EN_CHANGE {
                 SetTimer(hwnd, SAVE_TIMER, SAVE_DELAY_MS, null_mut());
                 update_scroll_cover(l as HWND);
-            } else if l != 0 && matches!(code, 0 | chrome::CLOSE_TAB) {
+            } else if l != 0 && matches!(code, 0 | chrome::CLOSE_TAB | chrome::FORMAT_TAB) {
                 let id = w & 0xFFFF;
                 if let Some(action) = with_state(|s| {
                     if !s.bar.owns(id, l as HWND, s.tabs.count()) { return None; }
@@ -532,6 +763,7 @@ unsafe extern "system" fn window_proc(
                         (0, chrome::ADD_TAB) => Some(TabAction::Add),
                         (0, chrome::UNDO_TAB) => Some(TabAction::Undo),
                         (0, tab) => Some(TabAction::Select(tab - chrome::FIRST_TAB)),
+                        (chrome::FORMAT_TAB, tab) if (chrome::FIRST_TAB..chrome::ADD_TAB).contains(&tab) => Some(TabAction::Format(tab-chrome::FIRST_TAB)),
                         (chrome::CLOSE_TAB, tab) if (chrome::FIRST_TAB..chrome::ADD_TAB).contains(&tab) =>
                             Some(TabAction::Close(tab - chrome::FIRST_TAB)),
                         _ => None,
@@ -546,6 +778,11 @@ unsafe extern "system" fn window_proc(
             if w == SAVE_TIMER {
                 KillTimer(hwnd, SAVE_TIMER);
                 let _ = save_now();
+                if let Some((edit,px,true))=with_state(|s|(s.edit,s.font_px,s.markdown_ids.contains(&s.tabs.active_id()))) {
+                    // No modal errors for a transient style failure; text and autosave
+                    // remain available. The next edit retries styling.
+                    let _=rich::restyle(edit,px);
+                }
             } else if w == SCROLL_TIMER {
                 if let Some((edit, until)) = with_state(|s| (s.edit, s.scroll_until)) {
                     if GetCapture() != edit && until.is_none_or(|deadline| Instant::now() >= deadline) {
@@ -642,7 +879,7 @@ pub fn run() {
         let large_icon = if large_icon.is_null() { app_icon } else { large_icon };
         let taskbar_created = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         let class = WndClassW {
-            style: 0,
+            style: CS_DBLCLKS,
             wnd_proc: Some(window_proc),
             cls_extra: 0,
             wnd_extra: 0,
@@ -659,8 +896,9 @@ pub fn run() {
         let remembered = window_layout::load(&dir);
         let start = work_area(remembered).map(|work| window_layout::fit(remembered, work))
             .unwrap_or(Bounds { x: 40, y: 40, width: 760, height: 540 });
+        let topmost = core::load_topmost(&dir);
         let hwnd = CreateWindowExW(
-            WS_EX_APPWINDOW,
+            WS_EX_APPWINDOW | if topmost { WS_EX_TOPMOST } else { 0 },
             class_name.as_ptr(),
             title.as_ptr(),
             // Give Explorer native minimize/restore without a caption or buttons.
@@ -699,7 +937,8 @@ pub fn run() {
             storage_message(hwnd, "TrayPad could not initialize the window. Your notes are unchanged.");
             return;
         }
-        let pane = match create_pane(hwnd, text) {
+        let mut markdown_ids: BTreeSet<_>=(0..tabs.count()).filter_map(|i|tabs.id(i)).filter(|id|core::load_markdown(&dir,*id)).collect();
+        let pane = match create_stored_pane(hwnd, text, markdown_ids.contains(&tabs.active_id()), font_px) {
             Ok(pane) => pane,
             Err(err) => {
                 storage_message(hwnd, &format!("{err} Your notes are unchanged."));
@@ -707,12 +946,13 @@ pub fn run() {
             }
         };
         let edit = pane.edit;
+        if !pane.markdown {markdown_ids.remove(&tabs.active_id());}
         let panes = BTreeMap::from([(tabs.active_id(), pane)]);
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(State {
-                window: hwnd, edit, panes, tabs, bar, scroll_cover, scroll_until: None,
+                window: hwnd, edit, panes, tabs, markdown_ids, bar, scroll_cover, scroll_until: None,
                 font: null_mut(), black_brush, font_px, dir, tray_icon: app_icon,
-                tray_ready: false, taskbar_created, normal_bounds: start,
+                tray_ready: false, taskbar_created, normal_bounds: start, normal_dpi: GetDpiForWindow(hwnd).max(96), rolled: false, topmost,
             });
         });
         layout_editor(hwnd, edit);
@@ -741,7 +981,9 @@ pub fn run() {
                 break;
             }
             // Do not translate Ctrl+0 into an editor character.
-            if !(reset_zoom_key(msg.message, msg.w_param) || tab_key(msg.message, msg.w_param))
+            let edit_paste=with_state(|s| msg.hwnd==s.edit && s.markdown_ids.contains(&s.tabs.active_id())).unwrap_or(false)
+                && plain_paste_key(msg.message,msg.w_param);
+            if !(reset_zoom_key(msg.message, msg.w_param) || tab_key(msg.message, msg.w_param) || edit_paste)
                 || !with_state(|s| msg.hwnd == s.edit).unwrap_or(false)
             {
                 TranslateMessage(&msg);
@@ -775,21 +1017,26 @@ mod tests {
             let hwnd = CreateWindowExW(0, class_name.as_ptr(), null_mut(), WS_POPUP,
                 0, 0, 400, 300, null_mut(), null_mut(), instance, null_mut());
             assert!(!hwnd.is_null());
+            let blank=create_pane(hwnd,String::new(),true,core::DEFAULT_FONT_PX).unwrap();
+            assert_eq!(rich::text(blank.edit,true).unwrap(),"");
+            assert_ne!(GetWindowLongPtrW(blank.edit,-16) as u32 & ES_NOOLEDRAGDROP,0);
+            destroy_pane(blank);
             let bar = chrome::Bar::create(hwnd, instance).unwrap();
             let scroll_cover = CreateWindowExW(0, wide("STATIC").as_ptr(), null_mut(),
                 WS_CHILD, 0, 0, 1, 1, hwnd, null_mut(), instance, null_mut());
             assert!(!scroll_cover.is_null());
             core::save_tab(&dir, 0, "legacy text").unwrap();
-            let first = create_pane(hwnd, core::load_tab(&dir, 0).unwrap()).unwrap();
+            let first = create_pane(hwnd, core::load_tab(&dir, 0).unwrap(),false,core::DEFAULT_FONT_PX).unwrap();
             let edit = first.edit;
             let panes = BTreeMap::from([(0, first)]);
             STATE.with(|cell| {
                 *cell.borrow_mut() = Some(State {
-                    window: hwnd, edit, panes, tabs: core::Tabs::default(), bar,
+                    window: hwnd, edit, panes, tabs: core::Tabs::default(),markdown_ids:BTreeSet::new(), bar,
                     scroll_cover, scroll_until: None, font: null_mut(), black_brush,
                     font_px: core::DEFAULT_FONT_PX, dir: dir.clone(), tray_icon: null_mut(),
                     tray_ready: false, taskbar_created: 0,
                     normal_bounds: Bounds { x: 0, y: 0, width: 400, height: 300 },
+                    normal_dpi:96, rolled: false, topmost: false,
                 });
             });
             assert_ne!(SetWindowTextW(edit, wide("new first note text").as_ptr()), 0);
@@ -821,12 +1068,85 @@ mod tests {
             assert_eq!((reopened.count(), reopened.active_id()), (2, 1));
             assert_eq!(editor_text(with_state(|s| s.edit).unwrap()).unwrap(), "second note");
 
+            // Deliver the exact window command from the tray menu and check the
+            // actual Win32 topmost bit, persistent preference, and reversal.
+            SendMessageW(hwnd, tray::TOGGLE_TOPMOST, 0, 0);
+            assert_ne!(GetWindowLongPtrW(hwnd,-20) as u32 & WS_EX_TOPMOST,0);
+            assert!(core::load_topmost(&dir));
+            SendMessageW(hwnd, tray::TOGGLE_TOPMOST, 0, 0);
+            assert_eq!(GetWindowLongPtrW(hwnd,-20) as u32 & WS_EX_TOPMOST,0);
+            assert!(!core::load_topmost(&dir));
+
+            // Use native non-client double-click messages, not a simulated bool.
+            let mut before=Rect::default();
+            assert_ne!(GetWindowRect(hwnd,&mut before),0);
+            SendMessageW(hwnd, WM_NCLBUTTONDBLCLK, HTCAPTION as WPARAM, 0);
+            let mut folded=Rect::default();
+            assert_ne!(GetWindowRect(hwnd,&mut folded),0);
+            assert!(with_state(|s|s.rolled).unwrap());
+            assert_eq!(folded.right-folded.left,before.right-before.left);
+            assert_eq!(folded.bottom-folded.top,roll_height(hwnd));
+            assert_eq!(GetWindowLongPtrW(bar.add,-16) as u32 & WS_VISIBLE,0);
+            assert_eq!(GetWindowLongPtrW(with_state(|s|s.edit).unwrap(),-16) as u32 & WS_VISIBLE,0);
+            assert_eq!(window_layout::load(&dir).unwrap().height,before.bottom-before.top);
+            SendMessageW(hwnd, WM_NCLBUTTONDBLCLK, HTCAPTION as WPARAM, 0);
+            let mut unfolded=Rect::default();
+            assert_ne!(GetWindowRect(hwnd,&mut unfolded),0);
+            assert!(!with_state(|s|s.rolled).unwrap());
+            assert_eq!((unfolded.right-unfolded.left,unfolded.bottom-unfolded.top),(before.right-before.left,before.bottom-before.top));
+            assert_ne!(GetWindowLongPtrW(bar.add,-16) as u32 & WS_VISIBLE,0);
+            assert_ne!(GetWindowLongPtrW(with_state(|s|s.edit).unwrap(),-16) as u32 & WS_VISIBLE,0);
+
+            // A realistic UTF-8 source born as an LF file, with supplemental Unicode,
+            // is reopened through the existing close/undo path. Toggling does not
+            // rewrite it; the actual RichEdit style and undo behavior are inspected.
+            SendMessageW(bar.tabs[1], WM_MBUTTONDOWN,0,inside);
+            SendMessageW(bar.tabs[1], WM_MBUTTONUP,0,inside);
+            let note="# Heading\n- **bold** \u{1f600}\n*italic*";
+            core::save_tab(&dir,1,note).unwrap();
+            SendMessageW(bar.undo,0x00f5,0,0);
+            let plain=with_state(|s|s.edit).unwrap();
+            let original_bytes=std::fs::read(dir.join("note-2.txt")).unwrap();
+            // Direct entry first protects the runner from modal errors if the native
+            // formatter cannot initialize. Then exercise the actual double-click route.
+            toggle_format(hwnd).unwrap();
+            let rich_edit=with_state(|s|s.edit).unwrap();
+            assert_ne!(plain,rich_edit);
+            assert!(core::load_markdown(&dir,1));
+            assert_eq!(rich::text(rich_edit,false).unwrap().replace('\r',"\n"),note);
+            assert_eq!(rich::selected_effects(rich_edit,0,9).0 & 1,1,"heading must actually be bold");
+            assert_eq!(rich::selected_effects(rich_edit,12,18).0 & 1,1,"Markdown strong span must actually be bold");
+            let source=rich::text(rich_edit,false).unwrap();
+            let end=source.encode_utf16().count();
+            SendMessageW(rich_edit,EM_SETSEL,end,end as LPARAM);
+            SendMessageW(rich_edit,0xc2,1,wide(" typed").as_ptr() as LPARAM);
+            rich::restyle(rich_edit,core::DEFAULT_FONT_PX).unwrap();
+            assert_eq!(rich::text(rich_edit,false).unwrap(),format!("{source} typed"));
+            assert_ne!(SendMessageW(rich_edit,0xc6,0,0),0,"formatting cannot consume or erase real undo");
+            SendMessageW(rich_edit,0x304,0,0);
+            assert_eq!(rich::text(rich_edit,false).unwrap(),source);
+            SendMessageW(bar.tabs[1],WM_LBUTTONDBLCLK,0,inside);
+            assert!(!core::load_markdown(&dir,1));
+            assert_eq!(std::fs::read(dir.join("note-2.txt")).unwrap(),original_bytes);
+            SendMessageW(bar.tabs[1],WM_LBUTTONDBLCLK,0,inside);
+            assert!(core::load_markdown(&dir,1));
+            SendMessageW(bar.tabs[1],WM_MBUTTONDOWN,0,inside);
+            SendMessageW(bar.tabs[1],WM_MBUTTONUP,0,inside);
+            assert!(core::load_markdown(&dir,1));
+            SendMessageW(bar.undo,0x00f5,0,0);
+            assert!(with_state(|s|s.panes.get(&1).unwrap().markdown).unwrap());
+            assert_eq!(rich::text(with_state(|s|s.edit).unwrap(),false).unwrap(),source);
+            assert_eq!(std::fs::read(dir.join("note-2.txt")).unwrap(),original_bytes);
+
             DestroyWindow(hwnd);
             STATE.with(|cell| { cell.borrow_mut().take(); });
             DeleteObject(black_brush);
             let _ = std::fs::remove_file(dir.join("notes.txt"));
             let _ = std::fs::remove_file(dir.join("note-2.txt"));
             let _ = std::fs::remove_file(dir.join("tabs.txt"));
+            let _ = std::fs::remove_file(dir.join("format-2.txt"));
+            let _ = std::fs::remove_file(dir.join("topmost.txt"));
+            let _ = std::fs::remove_file(dir.join("window.txt"));
             let _ = std::fs::remove_dir(dir);
         }
     }
