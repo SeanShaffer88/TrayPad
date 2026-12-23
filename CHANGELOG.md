@@ -1,13 +1,13 @@
 # Changelog
 
-## 1.5.0 (unreleased)
+## 1.5.0
 
 - Anchor the editor to the bottom-right of the monitor work area. Resize from the top and left accent strips; roll up or restore with a double-click.
 - Add an X that saves and hides, or minimizes when no tray icon is available. Keep normal graceful Exit TrayPad separate.
 - Add a native color wheel with brightness and RGB input, live preview, Apply and Cancel, and readable persisted accents.
 - Limit Undo Close to the latest three notes in reverse order, including after restart. Migrate old inventories without deleting note files or reusing their IDs.
 - Keep editable Markdown, Always On Top and compact unlabeled tabs; preserve source notes and per-note formatting.
-- Prepare the exact-class signed opt-in for AppWrap 1.16.4 hidden-running upgrades. Native packaging and public runtime promotion are required before release.
+- Use the public AppWrap 1.16.4 runtime and signed exact-class hidden restart flag. Verified compatible upgrades preserve running and visible/hidden state, shortcut choices and user data; a closed app stays closed. A controlled pre-write failure reopened the verified prior hidden application without installation or data changes.
 
 ## 1.4.1
 

@@ -20,6 +20,7 @@ architectures = ["x64"]
 launch_after_install = true
 # Signed exact-class opt-in for current-user graceful automatic upgrades.
 upgrade_close_window_class = "TrayPadWindow"
+upgrade_hidden_restart_flag = "--tray"
 
 [[components]]
 id = "core"
