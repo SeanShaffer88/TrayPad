@@ -103,6 +103,12 @@ and save notes under the current user's %APPDATA%\TrayPad folder.
   normally so it can save its state, then relaunches TrayPad once.
   If it was closed, Setup leaves it closed. Incompatible or unverified
   installations require review instead of silently replacing files.
+- **Known 1.4.1 upgrade limitation:** If TrayPad is running only in the
+  notification area with its editor hidden, Setup may report that the
+  application is still running and stop before changing installation files.
+  Open the editor from the tray icon and retry, or right-click the tray icon,
+  choose **Exit TrayPad**, and rerun Setup. If you exit TrayPad first, open it
+  again after the upgrade. Do not use Task Manager to force it closed.
 - Removing TrayPad via Windows Installed Apps preserves all note files,
   including closed tabs, Markdown preferences, zoom, Always On Top, and
   window placement. A new installation can reuse that data.
