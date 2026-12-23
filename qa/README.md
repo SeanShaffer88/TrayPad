@@ -63,3 +63,24 @@ are separate release gates.
 Use Test-WindowFeatures.ps1 for the exact standalone ZIP after extraction and
 relocation; this independently tests the note editor's source preservation and
 window/tab native behavior rather than inferring it from installer success.
+
+## Anchored editor candidate
+
+The existing guest-only Test-WindowFeatures and Test-TaskbarToggle scripts
+exercise real pointer resizing, roll/restore/no free drag, X hides instead of
+exit, color wheel preview / cancel / apply / restart, and the v2-to-v3
+three-undo migration without rewriting source. Their new assertions require
+the anchored candidate, not the 1.4.1 package. The explicit -Baseline taskbar
+probe still tests the previous minimize failure. In a qualified guest, repeat
+native controls on a small work area, changed taskbar/work area and mixed DPI
+monitors, including unplug/reconfigure and negative monitor coordinates.
+Capture only the synthetic guest window, including the picker and rolled bar.
+
+The installer lifecycle script's fixed 1.4.1 receipts are historical until a
+new exact versioned candidate and runtime are staged. For that candidate,
+require all original gates, explicitly qualify hidden running TrayPad update,
+and compare all unchanged note/format/zoom/topmost hashes. The expanded
+window placement's intentional v1-to-v2 migration must be checked against the
+actual window rectangle, work area and DPI; do not waive preservation or
+silently accept arbitrary changed metadata. No host installation or real
+profile is needed.

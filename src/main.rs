@@ -13,6 +13,8 @@ mod rich;
 #[cfg(any(windows, test))]
 mod window_layout;
 
+#[cfg(any(windows,test))]
+mod accent;
 #[cfg(windows)]
 mod app;
 #[cfg(windows)]

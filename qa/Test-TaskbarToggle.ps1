@@ -7,6 +7,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 $port=$null
+$priorDpi=[IntPtr]::Zero
 $children=@()
 function Need($ok,[string]$why){if(!$ok){throw $why}}
 function WaitFor([scriptblock]$probe,[string]$why,[int]$seconds=14){
@@ -43,6 +44,13 @@ public static class TrayPadTaskbarNative {
  [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32",EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr h,int index);
  [DllImport("user32")] static extern bool GetWindowRect(IntPtr h,out Rect r);
+ [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr h);
+ [DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+ [DllImport("user32")] static extern IntPtr MonitorFromWindow(IntPtr h,uint flags);
+ [StructLayout(LayoutKind.Sequential)] struct MonitorInfo {public uint size;public Rect monitor,work;public uint flags;}
+ [DllImport("user32",EntryPoint="GetMonitorInfoW")] static extern bool GetMonitorInfo(IntPtr h,ref MonitorInfo info);
+ public static bool Anchored(IntPtr h){Rect r;MonitorInfo m=new MonitorInfo{size=(uint)Marshal.SizeOf(typeof(MonitorInfo))};return GetWindowRect(h,out r)&&GetMonitorInfo(MonitorFromWindow(h,2),ref m)&&r.r==m.work.r&&r.b==m.work.b&&r.l>=m.work.l&&r.t>=m.work.t;}
+
  [DllImport("user32")] public static extern bool SetWindowPos(IntPtr h,IntPtr insert,int x,int y,int w,int height,uint flags);
  [DllImport("user32",EntryPoint="PostMessageW")] public static extern bool PostMessage(IntPtr h,uint m,UIntPtr w,IntPtr l);
  [DllImport("user32")] static extern bool SetCursorPos(int x,int y);
@@ -52,6 +60,7 @@ public static class TrayPadTaskbarNative {
  public static void Click(int x,int y){if(!SetCursorPos(x,y))throw new Exception("Cannot position guest pointer");mouse_event(2,0,0,0,UIntPtr.Zero);mouse_event(4,0,0,0,UIntPtr.Zero);}
 }
 '@
+ if(!$Baseline){$priorDpi=[TrayPadTaskbarNative]::SetThreadDpiAwarenessContext([IntPtr]::new(-4));Need ($priorDpi -ne [IntPtr]::Zero) 'Cannot inspect physical window coordinates.'}
  $trial=(New-Item -ItemType Directory -Path (Join-Path $base.FullName ('traypad-taskbar-'+[guid]::NewGuid().ToString('N').Substring(0,12)))).FullName
  $appdata=Join-Path $trial 'appdata'
  $data=(New-Item -ItemType Directory -Path (Join-Path $appdata 'TrayPad')).FullName
@@ -112,9 +121,18 @@ public static class TrayPadTaskbarNative {
  OwnPost $p $h 0x8001 1 0x202
  $null=WaitFor {[TrayPadTaskbarNative]::IsWindowVisible($h) -and @(TaskButtons).Count -eq 1} 'Tray did not show the editor.'
  Chrome $h
- $geometry='119,116,587,369'
- Need ([TrayPadTaskbarNative]::SetWindowPos($h,[IntPtr]::Zero,119,116,587,369,0x0014)) 'Could not set test geometry.'
- Need ([TrayPadTaskbarNative]::Bounds($h) -ceq $geometry) 'Wrong starting geometry.'
+ if($Baseline){
+  $geometry='119,116,587,369'
+  Need ([TrayPadTaskbarNative]::SetWindowPos($h,[IntPtr]::Zero,119,116,587,369,0x0014)) 'Could not set test geometry.'
+  Need ([TrayPadTaskbarNative]::Bounds($h) -ceq $geometry) 'Wrong starting geometry.'
+ }else{
+  $geometry=[TrayPadTaskbarNative]::Bounds($h);$dpi=[TrayPadTaskbarNative]::GetDpiForWindow($h)
+  Need ([TrayPadTaskbarNative]::Anchored($h)) 'Candidate not anchored before minimize.'
+  $expectedPlacement='traypad-window-v2 '+($geometry.Replace(',',' '))+' '+$dpi
+  $g=$geometry -split ','
+  Need ([TrayPadTaskbarNative]::SetWindowPos($h,[IntPtr]::Zero,([int]$g[0]-20),([int]$g[1]-20),0,0,0x0015)) 'External move probe failed.'
+  $null=WaitFor {[TrayPadTaskbarNative]::Bounds($h) -ceq $geometry -and [TrayPadTaskbarNative]::Anchored($h)} 'Arbitrary move escaped the fixed anchor.'
+ }
  Foreground $h
  TaskClick
  if($Baseline){
@@ -144,13 +162,13 @@ public static class TrayPadTaskbarNative {
  $null=WaitFor {[TrayPadTaskbarNative]::IsIconic($h)} 'Minimize before exit failed.'
  OwnPost $p $h 0x10 0 0
  Need ($p.WaitForExit(8000) -and $p.ExitCode -eq 0) 'Minimized editor did not exit cleanly.'
- Need ((Get-Content -LiteralPath $place -Raw).Trim() -ceq 'traypad-window-v1 119 116 587 369') 'Exited while minimized but saved icon bounds.'
+ Need ((Get-Content -LiteralPath $place -Raw).Trim() -ceq $expectedPlacement) 'Exited while minimized but saved icon bounds.'
  $p2=OpenApp ''; $h2=OwnedWindow $p2
  $null=WaitFor {[TrayPadTaskbarNative]::IsWindowVisible($h2)} 'Editor did not reopen on full launch.'
  Need ([TrayPadTaskbarNative]::Bounds($h2) -ceq $geometry -and (Get-FileHash -LiteralPath $note).Hash -eq $noteHash) 'Restart did not preserve note or position.'
  Chrome $h2
  OwnPost $p2 $h2 0x10 0 0
  Need ($p2.WaitForExit(8000) -and $p2.ExitCode -eq 0) 'Restarted editor did not exit cleanly.'
- Emit @{pass=$true;exe_sha256=$Sha256;build=$win.CurrentBuildNumber;native_explorer_click_minimize_and_restore=$true;taskbar_visible_while_minimized=$true;notification_toggle_restores_then_hides=$true;note_and_normal_bounds_preserved=$true;frameless_style_preserved=$true}
+ Emit @{pass=$true;exe_sha256=$Sha256;build=$win.CurrentBuildNumber;native_explorer_click_minimize_and_restore=$true;taskbar_visible_while_minimized=$true;notification_toggle_restores_then_hides=$true;note_and_normal_bounds_preserved=$true;frameless_style_preserved=$true;work_area_anchor=$true}
 }catch{Emit @{pass=$false;message=$_.Exception.Message;line=$_.InvocationInfo.ScriptLineNumber};throw}
-finally{foreach($p in $children){if(!$p.HasExited){$p.Kill();$null=$p.WaitForExit(4000)}};if($port){$port.Dispose()}}
+finally{foreach($p in $children){if(!$p.HasExited){$p.Kill();$null=$p.WaitForExit(4000)}};if($priorDpi -ne [IntPtr]::Zero){[TrayPadTaskbarNative]::SetThreadDpiAwarenessContext($priorDpi)|Out-Null};if($port){$port.Dispose()}}

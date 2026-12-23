@@ -22,7 +22,7 @@ existing notes and preferences. The editor features from 1.4.0 are unchanged.
 
 ![TrayPad’s black, title-bar-free editor on Windows](docs/traypad-screenshot.jpg)
 
-## Use
+## Use (current stable 1.4.1)
 
 - Click the notification-area icon once to show or hide TrayPad. Look under
   the hidden-icons arrow if Windows puts it there. Right-click for **Always On Top**
@@ -53,7 +53,34 @@ existing notes and preferences. The editor features from 1.4.0 are unchanged.
 - TrayPad restores the last window position and size. If a display is gone,
   it fits the window inside a current display.
 
-## Local data
+## Next version — anchored editor (in development)
+
+- The editor is fixed to the bottom-right corner of the selected monitor’s
+  usable work area. The top accent strip resizes vertically; the left strip
+  resizes horizontally. Double-click the top strip to roll up or restore.
+  Neither strip moves the window. The X hides TrayPad after saving; Exit
+  TrayPad still closes it normally.
+- Right-click the top strip to choose an accent using a color wheel, brightness
+  rail, or RGB hex input. Changes preview immediately. Apply saves; Cancel
+  restores the previous accent. Very dark shades are lifted enough to remain
+  visible against black. The active-tab underline uses the shared accent.
+- Keyboard alternatives: Ctrl+Alt+R rolls/restores; Ctrl+Alt+C opens the accent
+  picker; Ctrl+Alt+arrow adjusts width or height in 16-DIP steps. Esc hides.
+- Undo restores the last three closed tabs in reverse order, including after
+  restart. Older closed notes and format preferences remain on disk and IDs
+  are never reused. The new tab inventory reads legacy v1/v2 and saves v3 after
+  a tab change; older executables cannot read v3 and will refuse it rather
+  than overwrite notes. Back up the profile before a downgrade.
+- Expanded width/height and DPI are saved in window format v2. The old v1
+  placement is read and anchored; after restart, TrayPad opens expanded.
+  The new accent preference is stored separately in `accent.txt`. Changing
+  the display or work area while the picker is open cancels its unsaved preview.
+
+This section describes source in development, not the 1.4.1 downloads above.
+Native mixed-DPI, work-area changes, actual mouse and keyboard controls,
+installer and upgrade qualification must pass before release.
+
+## Local data (stable 1.4.1)
 
 TrayPad stores these plain-text files in `%APPDATA%\TrayPad\`:
 

@@ -26,6 +26,11 @@ struct Pane {
     lf_only: bool,
 }
 
+#[derive(Clone, Copy)]
+struct ResizeDrag {
+    x: i32, y: i32, normal: Bounds, vertical: bool, started: bool,
+}
+
 struct State {
     window: HWND,
     edit: HWND,
@@ -46,6 +51,10 @@ struct State {
     normal_dpi: u32,
     rolled: bool,
     topmost: bool,
+    drag: Option<ResizeDrag>,
+    last_drag_resized: bool,
+    placing: bool,
+    accent: u32,
 }
 
 thread_local! {
@@ -68,7 +77,8 @@ fn make_font(px: i32) -> HFONT {
 // Win32 calls on our thread can synchronously re-enter either window
 // procedure. Never hold the RefCell borrow across a call into Windows.
 fn apply_font(px: i32) {
-    let new_font = make_font(px);
+    let physical=with_state(|s|s.window).map(|w|chrome::dip(w,px)).unwrap_or(px);
+    let new_font = make_font(physical);
     if new_font.is_null() {
         return;
     }
@@ -81,9 +91,11 @@ fn apply_font(px: i32) {
         if let Some((editors, old)) = state {
             for (edit, markdown) in editors {
                 if markdown {
-                    let _ = rich::restyle(edit, px);
+                    let _ = rich::restyle(edit, chrome::dip(edit,px));
                 } else {
                     SendMessageW(edit, WM_SETFONT, new_font as WPARAM, 1);
+                    let pad=chrome::dip(edit,8);
+                    SendMessageW(edit,EM_SETMARGINS,(EC_LEFTMARGIN|EC_RIGHTMARGIN) as WPARAM,(pad|(pad<<16)) as LPARAM);
                 }
             }
             if !old.is_null() {
@@ -154,7 +166,9 @@ fn change_zoom(px: i32) {
 }
 
 unsafe fn show_editor(hwnd: HWND) {
+    reanchor(hwnd);
     ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+    reanchor(hwnd);
     SetForegroundWindow(hwnd);
     if let Some((edit, rolled)) = with_state(|s| (s.edit, s.rolled)) {
         SetFocus(if rolled { hwnd } else { edit });
@@ -162,6 +176,8 @@ unsafe fn show_editor(hwnd: HWND) {
 }
 
 unsafe fn hide_editor(hwnd: HWND) {
+    cancel_drag(hwnd);
+    crate::accent::cancel_for(hwnd);
     if !with_state(|s| s.tray_ready).unwrap_or(false) {
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
         return;
@@ -222,7 +238,7 @@ unsafe fn create_pane(hwnd: HWND, text: String, markdown: bool, px: i32) -> std:
         return Err(std::io::Error::other("TrayPad could not display the entire note."));
     };
     if markdown {
-        if let Err(err) = rich::restyle(edit, px) { DestroyWindow(edit); return Err(err); }
+        if let Err(err) = rich::restyle(edit, chrome::dip(edit,px)) { DestroyWindow(edit); return Err(err); }
         rich::clear_initial_undo(edit);
     }
     let old_proc = SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const std::ffi::c_void as isize);
@@ -434,6 +450,7 @@ unsafe extern "system" fn edit_proc(
     w: WPARAM,
     l: LPARAM,
 ) -> LRESULT {
+    if let Some(window)=with_state(|s|s.window) { if chrome_key(window,msg,w) { return 0; } }
     let markdown=with_state(|s| s.panes.values().find(|p| p.edit==hwnd).is_some_and(|p|p.markdown)).unwrap_or(false);
     if markdown && (msg==0x0302 || msg==WM_CHAR && w==22 || plain_paste_key(msg,w)) {
         rich::paste_plain(hwnd);
@@ -498,10 +515,14 @@ unsafe extern "system" fn edit_proc(
 
 fn resize_margin(hwnd: HWND) -> (i32, i32) {
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as i32;
-    ((5 * dpi + 95) / 96, (13 * dpi + 95) / 96)
+    ((9 * dpi + 95) / 96, (24 * dpi + 95) / 96)
 }
 
 unsafe fn layout_editor(hwnd: HWND, edit: HWND) {
+    let mut client=Rect::default();
+    if GetClientRect(hwnd,&mut client)!=0 {
+        if let Some(bar)=with_state(|s|s.bar) { bar.place_close(hwnd,client.right,roll_height(hwnd).min(client.bottom)); }
+    }
     if let Some((true, bar, cover)) = with_state(|s| (s.rolled, s.bar, s.scroll_cover)) {
         ShowWindow(edit, SW_HIDE);
         ShowWindow(cover, SW_HIDE);
@@ -521,59 +542,109 @@ unsafe fn layout_editor(hwnd: HWND, edit: HWND) {
         }) {
             bar.layout(hwnd, rect.right, rect.bottom, edge, count, can_undo);
             for (position,mode) in formats.into_iter().enumerate(){bar.set_format(position,mode);}
-            if markdown {rich::margins(edit,8);}
+            if markdown {rich::margins(edit,chrome::dip(edit,8));}
         }
         update_scroll_cover(edit);
         InvalidateRect(hwnd, null_mut(), 0);
     }
 }
 
-unsafe fn hit_test(hwnd: HWND, point: LPARAM) -> LRESULT {
-    if with_state(|s| s.rolled).unwrap_or(false) { return HTCAPTION; }
-    let mut rect = Rect::default();
-    if GetWindowRect(hwnd, &mut rect) == 0 {
-        return HTCLIENT;
-    }
-    // WM_NCHITTEST coordinates are signed, including left/upper monitors.
-    let x = point as u16 as i16 as i32 - rect.left;
-    let y = (point >> 16) as u16 as i16 as i32 - rect.top;
-    let (edge, top) = resize_margin(hwnd);
-    let left = x >= 0 && x < edge;
-    let right = x < rect.right - rect.left && x >= rect.right - rect.left - edge;
-    let bottom = y < rect.bottom - rect.top && y >= rect.bottom - rect.top - edge;
-    if y >= 0 && y < edge {
-        return if left { HTTOPLEFT } else if right { HTTOPRIGHT } else { HTTOP };
-    }
-    if bottom {
-        return if left { HTBOTTOMLEFT } else if right { HTBOTTOMRIGHT } else { HTBOTTOM };
-    }
-    if left { HTLEFT }
-    else if right { HTRIGHT }
-    else if y >= edge && y < top { HTCAPTION }
-    else { HTCLIENT }
+// Client-space strips own pointer capture; native caption dragging and
+// bottom/right sizing are intentionally unavailable.
+unsafe fn strip_at(hwnd: HWND, x: i32, y: i32) -> Option<bool> {
+    let mut rect=Rect::default();
+    if GetClientRect(hwnd,&mut rect)==0 || x<0 || y<0 || x>=rect.right || y>=rect.bottom {return None;}
+    let (edge,top)=resize_margin(hwnd);
+    if y<top && x<rect.right-chrome::dip(hwnd,28) {return Some(true);}
+    if y>=top && x<edge && !with_state(|s|s.rolled).unwrap_or(false) {return Some(false);}
+    None
 }
 
-unsafe fn capture_normal_bounds(hwnd: HWND) {
-    if IsIconic(hwnd) != 0 {
-        return;
-    }
-    let mut r = Rect::default();
-    if GetWindowRect(hwnd, &mut r) != 0 {
-        let width = r.right.saturating_sub(r.left);
-        let height = r.bottom.saturating_sub(r.top);
-        if width > 0 && height > 0 {
-            let dpi = GetDpiForWindow(hwnd).max(96);
-            with_state(|s| {
-                s.normal_bounds.x = r.left;
-                s.normal_bounds.y = r.top;
-                if !s.rolled {
-                    s.normal_dpi = dpi;
-                    s.normal_bounds.width = width;
-                    s.normal_bounds.height = height;
-                }
-            });
+unsafe fn pointer_strip(hwnd: HWND) -> Option<bool> {
+    let mut p=Point::default();
+    if GetCursorPos(&mut p)==0 || ScreenToClient(hwnd,&mut p)==0 {return None;}
+    strip_at(hwnd,p.x,p.y)
+}
+
+unsafe fn anchor_target(hwnd: HWND, normal: Bounds, rolled: bool) -> Option<(Bounds,Bounds)> {
+    let reference=with_state(|s|s.normal_bounds).unwrap_or(normal);
+    let work=work_area(Some(reference))?;
+    let expanded=window_layout::fit_size(normal.width,normal.height,work,
+        chrome::dip(hwnd,window_layout::MIN_WIDTH),chrome::dip(hwnd,window_layout::MIN_HEIGHT));
+    let shown=if rolled {
+        let height=roll_height(hwnd).min(work.height);
+        Bounds {y:work.y+work.height-height,height,..expanded}
+    } else {expanded};
+    Some((expanded,shown))
+}
+
+unsafe fn position_anchor(hwnd: HWND, normal: Bounds) {
+    let rolled=with_state(|s|s.rolled).unwrap_or(false);
+    if let Some((expanded,shown))=anchor_target(hwnd,normal,rolled) {
+        let previous=with_state(|s|std::mem::replace(&mut s.normal_bounds,expanded));
+        let mut rect=Rect::default();
+        if GetWindowRect(hwnd,&mut rect)!=0 && (rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top)==(shown.x,shown.y,shown.width,shown.height){return;}
+        with_state(|s|s.placing=true);
+        if SetWindowPos(hwnd,null_mut(),shown.x,shown.y,shown.width,shown.height,SWP_NOACTIVATE|0x0004)==0 {
+            if let Some(old)=previous {with_state(|s|s.normal_bounds=old);}
         }
+        with_state(|s|s.placing=false);
     }
+}
+unsafe fn reanchor(hwnd: HWND) {
+    if IsIconic(hwnd)==0 {
+        if let Some(normal)=with_state(|s|s.normal_bounds) {position_anchor(hwnd,normal);}
+    }
+}
+
+unsafe fn begin_resize(hwnd: HWND, vertical: bool) {
+    if with_state(|s|s.rolled).unwrap_or(true) { return; }
+    let mut p=Point::default();
+    if GetCursorPos(&mut p)==0 {return;}
+    with_state(|s|{s.last_drag_resized=false;s.drag=Some(ResizeDrag{x:p.x,y:p.y,normal:s.normal_bounds,vertical,started:false});});
+    SetCapture(hwnd);
+}
+
+unsafe fn update_resize(hwnd: HWND) {
+    let Some(mut drag)=with_state(|s|s.drag).flatten() else {return;};
+    if GetCapture()!=hwnd {cancel_drag(hwnd);return;}
+    let mut p=Point::default();
+    if GetCursorPos(&mut p)==0 {return;}
+    let delta=if drag.vertical {drag.y-p.y} else {drag.x-p.x};
+    let threshold=GetSystemMetricsForDpi(if drag.vertical {69} else {68},GetDpiForWindow(hwnd).max(96)).max(3);
+    if !drag.started && delta.abs()<threshold {return;}
+    drag.started=true;
+    with_state(|s|s.drag=Some(drag));
+    let normal=if drag.vertical {Bounds{height:drag.normal.height.saturating_add(delta),..drag.normal}}
+        else {Bounds{width:drag.normal.width.saturating_add(delta),..drag.normal}};
+    position_anchor(hwnd,normal);
+}
+unsafe fn cancel_drag(hwnd: HWND) {
+    let drag=with_state(|s|s.drag.take()).flatten();
+    if GetCapture()==hwnd {ReleaseCapture();}
+    if drag.is_some_and(|d|d.started) {with_state(|s|s.last_drag_resized=true);remember_window(hwnd);}
+}
+
+unsafe fn chrome_key(hwnd: HWND,msg:u32,key:WPARAM)->bool {
+    if !matches!(msg,WM_KEYDOWN|WM_SYSKEYDOWN) || GetKeyState(VK_CONTROL)>=0 || GetKeyState(0x12)>=0 {return false;}
+    match key {
+        0x52 => toggle_roll(hwnd),
+        0x43 => crate::accent::open(hwnd),
+        0x25..=0x28 => {
+            if let Some((normal,false))=with_state(|s|(s.normal_bounds,s.rolled)) {
+                let step=chrome::dip(hwnd,16);
+                let normal=match key {
+                    0x25=>Bounds{width:normal.width+step,..normal},
+                    0x27=>Bounds{width:normal.width-step,..normal},
+                    0x26=>Bounds{height:normal.height+step,..normal},
+                    _=>Bounds{height:normal.height-step,..normal},
+                };
+                position_anchor(hwnd,normal);remember_window(hwnd);
+            }
+        }
+        _=>return false,
+    }
+    true
 }
 
 fn roll_height(hwnd: HWND) -> i32 {
@@ -582,7 +653,6 @@ fn roll_height(hwnd: HWND) -> i32 {
 
 unsafe fn toggle_roll(hwnd: HWND) {
     if IsIconic(hwnd) != 0 { return; }
-    capture_normal_bounds(hwnd);
     let Some((rolled, normal, edit)) = with_state(|s| (s.rolled, s.normal_bounds, s.edit)) else { return; };
     if !rolled {
         if let Err(err) = save_now() {
@@ -590,12 +660,13 @@ unsafe fn toggle_roll(hwnd: HWND) {
             return;
         }
     }
-    let target = if rolled {
-        work_area(Some(normal)).map(|work| window_layout::fit(Some(normal), work)).unwrap_or(normal)
-    } else { Bounds { height: roll_height(hwnd), ..normal } };
-    with_state(|s| { s.rolled = !rolled; s.scroll_until = None; });
+    let Some((expanded,target))=anchor_target(hwnd,normal,!rolled) else {return;};
+    with_state(|s| { s.rolled = !rolled; s.scroll_until = None; s.normal_bounds=expanded; });
     KillTimer(hwnd, SCROLL_TIMER);
-    if SetWindowPos(hwnd, null_mut(), target.x, target.y, target.width, target.height, SWP_NOACTIVATE | 0x0004) == 0 {
+    with_state(|s|s.placing=true);
+    let moved=SetWindowPos(hwnd, null_mut(), target.x,target.y,target.width,target.height,SWP_NOACTIVATE|0x0004);
+    with_state(|s|s.placing=false);
+    if moved==0 {
         with_state(|s| { s.rolled = rolled; s.normal_bounds = normal; });
         layout_editor(hwnd, edit);
         if !rolled { ShowWindow(edit,SW_SHOWNOACTIVATE); }
@@ -629,11 +700,10 @@ unsafe fn toggle_topmost(hwnd: HWND) {
     with_state(|s| s.topmost = !before);
 }
 
-unsafe fn remember_window(hwnd: HWND) {
-    // A minimized window can report icon coordinates instead of its screen bounds.
-    capture_normal_bounds(hwnd);
-    if let Some((dir, bounds)) = with_state(|s| (s.dir.clone(), s.normal_bounds)) {
-        let _ = window_layout::save(&dir, bounds);
+unsafe fn remember_window(_hwnd: HWND) {
+    // Store the expanded anchored geometry, never transient minimized/rolled bounds.
+    if let Some((dir, bounds,dpi)) = with_state(|s| (s.dir.clone(), s.normal_bounds,s.normal_dpi)) {
+        let _ = window_layout::save_with_dpi(&dir, bounds,dpi);
     }
 }
 
@@ -658,7 +728,7 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     if msg != 0 && with_state(|s| s.taskbar_created == msg).unwrap_or(false) {
         if let Some(icon) = with_state(|s| s.tray_icon) {
-            if !register_tray(hwnd, icon) { show_editor(hwnd); }
+            if !register_tray(hwnd, icon) { show_editor(hwnd); } else {reanchor(hwnd);}
         }
         return 0;
     }
@@ -673,10 +743,39 @@ unsafe extern "system" fn window_proc(
             0
         }
         tray::TOGGLE_TOPMOST => { toggle_topmost(hwnd); 0 }
-        WM_NCLBUTTONDBLCLK if w as LRESULT == HTCAPTION => { toggle_roll(hwnd); 0 }
-        WM_NCCALCSIZE => 0, // Keep Win32 tracking, but give the full window to the black client.
-        WM_NCHITTEST => hit_test(hwnd, l),
-        // The resize style is for tracking only. Do not let the system paint its frame.
+        WM_LBUTTONDOWN => {
+            with_state(|s|s.last_drag_resized=false);
+            if let Some(vertical)=strip_at(hwnd,l as i16 as i32,(l>>16) as i16 as i32) {begin_resize(hwnd,vertical);}
+            0
+        }
+        WM_LBUTTONDBLCLK => {
+            let moved=with_state(|s|s.last_drag_resized || s.drag.is_some_and(|d|d.started)).unwrap_or(false);
+            with_state(|s|s.last_drag_resized=false);
+            cancel_drag(hwnd);
+            if !moved && strip_at(hwnd,l as i16 as i32,(l>>16) as i16 as i32)==Some(true) {toggle_roll(hwnd);}
+            0
+        }
+        WM_MOUSEMOVE => {update_resize(hwnd);0}
+        WM_LBUTTONUP | WM_CAPTURECHANGED | WM_CANCELMODE => {cancel_drag(hwnd);0}
+        WM_RBUTTONUP => {
+            if strip_at(hwnd,l as i16 as i32,(l>>16) as i16 as i32)==Some(true) {crate::accent::open(hwnd);}
+            0
+        }
+        WM_SETCURSOR => {
+            if let Some(vertical)=pointer_strip(hwnd) {
+                let rolled=with_state(|s|s.rolled).unwrap_or(false);
+                let id=if rolled {32512} else if vertical {32645} else {32644};
+                SetCursor(LoadCursorW(null_mut(),id as *const u16));
+                return 1;
+            }
+            DefWindowProcW(hwnd,msg,w,l)
+        }
+        WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {crate::accent::cancel_for(hwnd);cancel_drag(hwnd);reanchor(hwnd);0}
+        WM_SYSCOMMAND if matches!(w&0xfff0,0xf000|0xf010|0xf030) => 0,
+        WM_KEYDOWN | WM_SYSKEYDOWN if chrome_key(hwnd,msg,w) => 0,
+        WM_NCCALCSIZE => 0, // Give the full window to the black client.
+        WM_NCHITTEST => HTCLIENT,
+        // No system-drawn frame; only TrayPad owns the two sizing edges.
         WM_NCPAINT => 0,
         WM_NCACTIVATE => DefWindowProcW(hwnd, msg, w, -1),
         WM_GETMINMAXINFO => {
@@ -686,9 +785,10 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_WINDOWPOSCHANGED => {
-            capture_normal_bounds(hwnd);
             // The default handler generates WM_SIZE for our editor layout.
-            DefWindowProcW(hwnd, msg, w, l)
+            let result=DefWindowProcW(hwnd,msg,w,l);
+            if !with_state(|s|s.placing).unwrap_or(true) && IsIconic(hwnd)==0 {reanchor(hwnd);}
+            result
         }
         WM_SIZE if w != SIZE_MINIMIZED => {
             if let Some(edit) = with_state(|s| s.edit) {
@@ -697,22 +797,17 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_DPICHANGED => {
-            let suggested = &*(l as *const Rect);
+            crate::accent::cancel_for(hwnd);
+            cancel_drag(hwnd);
             let new_dpi=(w as u32 & 0xffff).max(96);
-            let rolled = with_state(|s| {
-                if s.rolled {
-                    // Preserve expanded logical dimensions across monitor scaling
-                    // changes even though only the narrow strip is currently visible.
-                    let scale=|value:i32| ((i64::from(value)*i64::from(new_dpi)+i64::from(s.normal_dpi.max(96))/2)/i64::from(s.normal_dpi.max(96))).clamp(1,32768) as i32;
-                    s.normal_bounds.width=scale(s.normal_bounds.width);
-                    s.normal_bounds.height=scale(s.normal_bounds.height);
-                    s.normal_dpi=new_dpi;
-                }
-                s.rolled
-            }).unwrap_or(false);
-            SetWindowPos(hwnd, null_mut(), suggested.left, suggested.top,
-                suggested.right - suggested.left, if rolled { (13*new_dpi as i32+95)/96 } else { suggested.bottom - suggested.top }, SWP_NOACTIVATE | 0x0004);
-            if let Some(edit) = with_state(|s| s.edit) { layout_editor(hwnd, edit); }
+            if let Some(normal)=with_state(|s| {
+                let scale=|value:i32| window_layout::scale_dimension(value,s.normal_dpi,new_dpi);
+                s.normal_bounds.width=scale(s.normal_bounds.width);
+                s.normal_bounds.height=scale(s.normal_bounds.height);
+                s.normal_dpi=new_dpi;
+                s.normal_bounds
+            }) {position_anchor(hwnd,normal);}
+            if let Some((edit,px))=with_state(|s|(s.edit,s.font_px)){layout_editor(hwnd,edit);apply_font(px);}
             0
         }
         WM_PAINT => {
@@ -721,10 +816,11 @@ unsafe extern "system" fn window_proc(
             let (edge, top) = resize_margin(hwnd);
             let mut client = Rect::default();
             if !dc.is_null() && GetClientRect(hwnd, &mut client) != 0 {
-                let strip = if with_state(|s| s.rolled).unwrap_or(false) { client } else {
-                    Rect { left: edge, top: edge, right: client.right-edge, bottom: top }
-                };
-                chrome::fill(dc, &strip, chrome::RED);
+                let accent=with_state(|s|s.accent).unwrap_or(chrome::RED);
+                chrome::fill(dc,&Rect {left:0,top:0,right:client.right,bottom:top.min(client.bottom)},accent);
+                if !with_state(|s|s.rolled).unwrap_or(false) {
+                    chrome::fill(dc,&Rect{left:0,top,right:edge,bottom:client.bottom},accent);
+                }
             }
             EndPaint(hwnd, &paint);
             0
@@ -734,10 +830,10 @@ unsafe extern "system" fn window_proc(
                 if let Some(active) = with_state(|s| {
                     s.bar.owns(draw.control_id as usize, draw.window, s.tabs.count()).then(|| {
                         let position=(draw.control_id as usize).saturating_sub(chrome::FIRST_TAB);
-                        (s.tabs.active_position(),s.tabs.id(position).is_some_and(|id|s.markdown_ids.contains(&id)))
+                        (s.tabs.active_position(),s.tabs.id(position).is_some_and(|id|s.markdown_ids.contains(&id)),s.accent)
                     })
                 }).flatten() {
-                    chrome::paint_button(draw, active.0, active.1);
+                    chrome::paint_button(draw, active.0, active.1,active.2);
                     return 1;
                 }
             }
@@ -757,6 +853,7 @@ unsafe extern "system" fn window_proc(
                 update_scroll_cover(l as HWND);
             } else if l != 0 && matches!(code, 0 | chrome::CLOSE_TAB | chrome::FORMAT_TAB) {
                 let id = w & 0xFFFF;
+                if code==0 && id==chrome::HIDE_WINDOW && with_state(|s|s.bar.close==l as HWND).unwrap_or(false) {hide_editor(hwnd);return 0;}
                 if let Some(action) = with_state(|s| {
                     if !s.bar.owns(id, l as HWND, s.tabs.count()) { return None; }
                     match (code, id) {
@@ -781,7 +878,7 @@ unsafe extern "system" fn window_proc(
                 if let Some((edit,px,true))=with_state(|s|(s.edit,s.font_px,s.markdown_ids.contains(&s.tabs.active_id()))) {
                     // No modal errors for a transient style failure; text and autosave
                     // remain available. The next edit retries styling.
-                    let _=rich::restyle(edit,px);
+                    let _=rich::restyle(edit,chrome::dip(edit,px));
                 }
             } else if w == SCROLL_TIMER {
                 if let Some((edit, until)) = with_state(|s| (s.edit, s.scroll_until)) {
@@ -809,6 +906,8 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_CLOSE => {
+            crate::accent::cancel_for(hwnd);
+            cancel_drag(hwnd);
             // Flush before destruction while the edit control is still valid.
             KillTimer(hwnd, SAVE_TIMER);
             if let Err(err) = save_now() {
@@ -838,6 +937,10 @@ fn appdata_dir() -> PathBuf {
 
 pub fn run() {
     unsafe {
+        // Set per-monitor v2 before any HWND or monitor-coordinate query.
+        if SetProcessDpiAwarenessContext(-4isize as *mut _)==0 {
+            SetThreadDpiAwarenessContext(-4isize as *mut _);
+        }
         let class_name = wide("TrayPadWindow");
         let tray_only = std::env::args_os().skip(1).any(|arg| arg == "--tray");
         let _instance = match tray::Instance::acquire(&class_name, !tray_only) {
@@ -893,7 +996,8 @@ pub fn run() {
         RegisterClassW(&class);
 
         let title = wide("TrayPad"); // Taskbar label and window identity, not visible chrome.
-        let remembered = window_layout::load(&dir);
+        let saved = window_layout::load_with_dpi(&dir);
+        let remembered=saved.map(|v|v.0);
         let start = work_area(remembered).map(|work| window_layout::fit(remembered, work))
             .unwrap_or(Bounds { x: 40, y: 40, width: 760, height: 540 });
         let topmost = core::load_topmost(&dir);
@@ -902,7 +1006,7 @@ pub fn run() {
             class_name.as_ptr(),
             title.as_ptr(),
             // Give Explorer native minimize/restore without a caption or buttons.
-            WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | 0x0200_0000,
+            WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | 0x0200_0000,
             start.x,
             start.y,
             start.width,
@@ -951,10 +1055,17 @@ pub fn run() {
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(State {
                 window: hwnd, edit, panes, tabs, markdown_ids, bar, scroll_cover, scroll_until: None,
-                font: null_mut(), black_brush, font_px, dir, tray_icon: app_icon,
-                tray_ready: false, taskbar_created, normal_bounds: start, normal_dpi: GetDpiForWindow(hwnd).max(96), rolled: false, topmost,
+                font: null_mut(), black_brush, font_px, dir:dir.clone(), tray_icon: app_icon,
+                tray_ready: false, taskbar_created, normal_bounds: start, normal_dpi: GetDpiForWindow(hwnd).max(96), rolled: false, topmost, drag:None, last_drag_resized:false, placing:false, accent:crate::accent::load(&dir),
             });
         });
+        // Legacy v1 was produced by the DPI-unaware editor in 96-DPI
+        // coordinates. Preserve its logical size; v2 records actual DPI.
+        let (remembered,saved_dpi)=saved.unwrap_or((Bounds{width:760,height:540,..start},None));
+        let dpi=GetDpiForWindow(hwnd).max(96);
+        let physical=Bounds{width:window_layout::scale_dimension(remembered.width,saved_dpi.unwrap_or(96),dpi),
+            height:window_layout::scale_dimension(remembered.height,saved_dpi.unwrap_or(96),dpi),..start};
+        position_anchor(hwnd,physical);
         layout_editor(hwnd, edit);
         apply_font(font_px);
         ShowWindow(edit, SW_SHOWNOACTIVATE);
@@ -979,6 +1090,12 @@ pub fn run() {
             let got = GetMessageW(&mut msg, null_mut(), 0, 0);
             if got <= 0 {
                 break;
+            }
+            if crate::accent::pretranslate(&msg) {continue;}
+            if with_state(|s|msg.hwnd==s.window || msg.hwnd==s.edit).unwrap_or(false) {
+                if let Some(window)=with_state(|s|s.window) {
+                    if chrome_key(window,msg.message,msg.w_param) {continue;}
+                }
             }
             // Do not translate Ctrl+0 into an editor character.
             let edit_paste=with_state(|s| msg.hwnd==s.edit && s.markdown_ids.contains(&s.tabs.active_id())).unwrap_or(false)
@@ -1051,7 +1168,7 @@ mod tests {
                     font_px: core::DEFAULT_FONT_PX, dir: dir.clone(), tray_icon: null_mut(),
                     tray_ready: false, taskbar_created: 0,
                     normal_bounds: Bounds { x: 0, y: 0, width: 400, height: 300 },
-                    normal_dpi:96, rolled: false, topmost: false,
+                    normal_dpi:96, rolled: false, topmost: false, drag:None, last_drag_resized:false, placing:false, accent:chrome::RED,
                 });
             });
             assert_ne!(SetWindowTextW(edit, wide("new first note text").as_ptr()), 0);
@@ -1092,10 +1209,10 @@ mod tests {
             assert_eq!(GetWindowLongPtrW(hwnd,-20) as u32 & WS_EX_TOPMOST,0);
             assert!(!core::load_topmost(&dir));
 
-            // Use native non-client double-click messages, not a simulated bool.
+            // Use the client-strip double-click route, not a simulated bool.
             let mut before=Rect::default();
             assert_ne!(GetWindowRect(hwnd,&mut before),0);
-            SendMessageW(hwnd, WM_NCLBUTTONDBLCLK, HTCAPTION as WPARAM, 0);
+            SendMessageW(hwnd, WM_LBUTTONDBLCLK, 0, 12|(12<<16));
             let mut folded=Rect::default();
             assert_ne!(GetWindowRect(hwnd,&mut folded),0);
             assert!(with_state(|s|s.rolled).unwrap());
@@ -1104,7 +1221,7 @@ mod tests {
             assert_eq!(GetWindowLongPtrW(bar.add,-16) as u32 & WS_VISIBLE,0);
             assert_eq!(GetWindowLongPtrW(with_state(|s|s.edit).unwrap(),-16) as u32 & WS_VISIBLE,0);
             assert_eq!(window_layout::load(&dir).unwrap().height,before.bottom-before.top);
-            SendMessageW(hwnd, WM_NCLBUTTONDBLCLK, HTCAPTION as WPARAM, 0);
+            SendMessageW(hwnd, WM_LBUTTONDBLCLK, 0, 12|(12<<16));
             let mut unfolded=Rect::default();
             assert_ne!(GetWindowRect(hwnd,&mut unfolded),0);
             assert!(!with_state(|s|s.rolled).unwrap());
@@ -1165,4 +1282,15 @@ mod tests {
             let _ = std::fs::remove_dir(dir);
         }
     }
+}
+
+pub(crate) fn accent_read() -> Option<u32> {with_state(|s|s.accent)}
+pub(crate) fn accent_preview(hwnd: HWND, color:u32) {
+    if let Some(bar)=with_state(|s|{s.accent=color;s.bar}) {
+        unsafe {InvalidateRect(hwnd,null_mut(),1);for button in bar.tabs.into_iter().chain([bar.close]){InvalidateRect(button,null_mut(),0);}}
+    }
+}
+pub(crate) fn accent_commit(color:u32)->std::io::Result<()> {
+    let dir=with_state(|s|s.dir.clone()).ok_or_else(||std::io::Error::other("TrayPad is closing."))?;
+    crate::accent::save(&dir,color)
 }

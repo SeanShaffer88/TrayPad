@@ -5,6 +5,7 @@ use std::ptr::null_mut;
 pub const FIRST_TAB: usize = 100;
 pub const ADD_TAB: usize = FIRST_TAB + core::MAX_TABS;
 pub const UNDO_TAB: usize = ADD_TAB + 1;
+pub const HIDE_WINDOW: usize = UNDO_TAB + 1;
 pub const FORMAT_TAB: usize = 0x101; // Double-click toggles editable Markdown.
 pub const CLOSE_TAB: usize = 0x100; // Private WM_COMMAND notification from a tab.
 pub const RED: u32 = 0x0030_20B0; // #B02030, 3.095:1 on black
@@ -20,6 +21,7 @@ pub struct Bar {
     pub tabs: [HWND; core::MAX_TABS],
     pub add: HWND,
     pub undo: HWND,
+    pub close: HWND,
 }
 
 impl Bar {
@@ -45,7 +47,8 @@ impl Bar {
         let tabs = std::array::from_fn(|i| create(&format!("Note tab {}", i + 1), FIRST_TAB + i));
         let add = create("Add note tab (Ctrl+T)", ADD_TAB);
         let undo = create("Undo close tab (Ctrl+Shift+T)", UNDO_TAB);
-        if add.is_null() || undo.is_null() || tabs.iter().any(|button: &HWND| button.is_null()) {
+        let close = create("Hide TrayPad (Esc)", HIDE_WINDOW);
+        if close.is_null() || add.is_null() || undo.is_null() || tabs.iter().any(|button: &HWND| button.is_null()) {
             return None;
         }
         for (i, button) in tabs.iter().enumerate() {
@@ -53,7 +56,7 @@ impl Bar {
                 return None;
             }
         }
-        Some(Self { tabs, add, undo })
+        Some(Self { tabs, add, undo, close })
     }
 
     pub unsafe fn layout(
@@ -101,6 +104,13 @@ impl Bar {
         }
     }
 
+    pub unsafe fn place_close(self, window: HWND, width: i32, top: i32) {
+        let size = dip(window, 28).min(width).max(1);
+        MoveWindow(self.close, width-size, 0, size, top, 1);
+        ShowWindow(self.close, SW_SHOWNOACTIVATE);
+        InvalidateRect(self.close, null_mut(), 0);
+    }
+
     pub unsafe fn hide(self) {
         for button in self.tabs.into_iter().chain([self.add, self.undo]) {
             ShowWindow(button, SW_HIDE);
@@ -108,7 +118,8 @@ impl Bar {
     }
 
     pub fn owns(self, id: usize, control: HWND, count: usize) -> bool {
-        (id == ADD_TAB && control == self.add)
+        (id == HIDE_WINDOW && control == self.close)
+            || (id == ADD_TAB && control == self.add)
             || (id == UNDO_TAB && control == self.undo)
             || (FIRST_TAB..FIRST_TAB + count).contains(&id) && control == self.tabs[id - FIRST_TAB]
     }
@@ -170,7 +181,7 @@ pub unsafe fn fill(dc: HDC, rect: &Rect, color: u32) {
     }
 }
 
-pub unsafe fn paint_button(draw: &DrawItemStruct, active: usize, markdown: bool) {
+pub unsafe fn paint_button(draw: &DrawItemStruct, active: usize, markdown: bool, accent: u32) {
     let Rect {
         left,
         top,
@@ -190,7 +201,16 @@ pub unsafe fn paint_button(draw: &DrawItemStruct, active: usize, markdown: bool)
     };
     fill(draw.dc, &bounds, color);
     let line = dip(draw.window, 1);
-    if draw.control_id as usize == ADD_TAB {
+    if draw.control_id as usize == HIDE_WINDOW {
+        fill(draw.dc, &bounds, accent);
+        let ink = crate::accent::foreground(accent);
+        let x=(left+right)/2; let y=(top+bottom)/2;
+        let span=dip(draw.window,5);
+        for step in -span..=span {
+            fill(draw.dc, &Rect { left:x+step,top:y+step,right:x+step+line,bottom:y+step+line }, ink);
+            fill(draw.dc, &Rect { left:x+step,top:y-step,right:x+step+line,bottom:y-step+line }, ink);
+        }
+    } else if draw.control_id as usize == ADD_TAB {
         let x = (left + right) / 2;
         let y = (top + bottom) / 2;
         let half = dip(draw.window, 6);
@@ -295,7 +315,7 @@ pub unsafe fn paint_button(draw: &DrawItemStruct, active: usize, markdown: bool)
                     right: right - line,
                     bottom,
                 },
-                RED,
+                accent,
             );
         }
     }
