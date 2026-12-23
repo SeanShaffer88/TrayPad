@@ -87,7 +87,7 @@ public static class TrayPadFeaturesNative {
  public static void MiddleClick(int x,int y){if(!SetCursorPos(x,y))throw new Exception("Pointer move failed");mouse_event(0x20,0,0,0,UIntPtr.Zero);Thread.Sleep(40);mouse_event(0x40,0,0,0,UIntPtr.Zero);}
  public static void Drag(int x,int y,int ox,int oy){if(!SetCursorPos(x,y))throw new Exception("Pointer move failed");mouse_event(2,0,0,0,UIntPtr.Zero);Thread.Sleep(100);SetCursorPos(x+ox,y+oy);Thread.Sleep(150);mouse_event(4,0,0,0,UIntPtr.Zero);}
  public static void Key(byte key){keybd_event(key,0,0,UIntPtr.Zero);keybd_event(key,0,2,UIntPtr.Zero);}
- public static void ChromeKey(byte key){keybd_event(0x11,0,0,UIntPtr.Zero);keybd_event(0x12,0,0,UIntPtr.Zero);keybd_event(key,0,0,UIntPtr.Zero);keybd_event(key,0,2,UIntPtr.Zero);keybd_event(0x12,0,2,UIntPtr.Zero);keybd_event(0x11,0,2,UIntPtr.Zero);}
+ public static void ChromeKey(byte key){keybd_event(0x11,0,0,UIntPtr.Zero);keybd_event(0xa4,0,0,UIntPtr.Zero);keybd_event(key,0,0,UIntPtr.Zero);keybd_event(key,0,2,UIntPtr.Zero);keybd_event(0xa4,0,2,UIntPtr.Zero);keybd_event(0x11,0,2,UIntPtr.Zero);}
  public static void AppendX(){keybd_event(0x11,0,0,UIntPtr.Zero);keybd_event(0x23,0,1,UIntPtr.Zero);keybd_event(0x23,0,3,UIntPtr.Zero);keybd_event(0x11,0,2,UIntPtr.Zero);keybd_event(0x58,0,0,UIntPtr.Zero);keybd_event(0x58,0,2,UIntPtr.Zero);}
  public static uint Pixel(int x,int y){IntPtr dc=GetDC(IntPtr.Zero);try {return GetPixel(dc,x,y);} finally{ReleaseDC(IntPtr.Zero,dc);}}
 }

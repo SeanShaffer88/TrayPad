@@ -58,14 +58,16 @@ existing notes and preferences. The editor features from 1.4.0 are unchanged.
 - The editor is fixed to the bottom-right corner of the selected monitor’s
   usable work area. The top accent strip resizes vertically; the left strip
   resizes horizontally. Double-click the top strip to roll up or restore.
-  Neither strip moves the window. The X hides TrayPad after saving; Exit
-  TrayPad still closes it normally.
+  Neither strip moves the window. The X hides TrayPad after saving, or
+  minimizes to the taskbar if the tray icon is unavailable. Exit TrayPad
+  still closes it normally.
 - Right-click the top strip to choose an accent using a color wheel, brightness
   rail, or RGB hex input. Changes preview immediately. Apply saves; Cancel
   restores the previous accent. Very dark shades are lifted enough to remain
   visible against black. The active-tab underline uses the shared accent.
-- Keyboard alternatives: Ctrl+Alt+R rolls/restores; Ctrl+Alt+C opens the accent
-  picker; Ctrl+Alt+arrow adjusts width or height in 16-DIP steps. Esc hides.
+- Keyboard alternatives: Ctrl+left Alt+R rolls/restores; Ctrl+left Alt+C opens the accent
+  picker; Ctrl+left Alt+arrow adjusts width or height in 16-DIP steps. Esc hides.
+  Right Alt (AltGr) remains available for international text input.
 - Undo restores the last three closed tabs in reverse order, including after
   restart. Older closed notes and format preferences remain on disk and IDs
   are never reused. The new tab inventory reads legacy v1/v2 and saves v3 after

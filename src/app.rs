@@ -175,21 +175,29 @@ unsafe fn show_editor(hwnd: HWND) {
     }
 }
 
+fn hide_destination(saved: std::io::Result<()>, tray_ready: bool) -> std::io::Result<i32> {
+    // Never discard or hide edits that failed to save. Without a usable
+    // notification icon the taskbar must remain a recovery route.
+    saved?;
+    Ok(if tray_ready { SW_HIDE } else { SW_MINIMIZE })
+}
+
 unsafe fn hide_editor(hwnd: HWND) {
     cancel_drag(hwnd);
     crate::accent::cancel_for(hwnd);
-    if !with_state(|s| s.tray_ready).unwrap_or(false) {
-        PostMessageW(hwnd, WM_CLOSE, 0, 0);
-        return;
-    }
-    if let Err(err) = save_now() {
-        show_editor(hwnd);
-        storage_message(hwnd, &format!("TrayPad could not save your note. Your edits are still open.\n\n{err}"));
-        return;
-    }
+    let saved = save_now();
+    let tray_ready = with_state(|s| s.tray_ready).unwrap_or(false);
+    let target = match hide_destination(saved, tray_ready) {
+        Ok(target) => target,
+        Err(err) => {
+            show_editor(hwnd);
+            storage_message(hwnd, &format!("TrayPad could not save your note. Your edits are still open.\n\n{err}"));
+            return;
+        }
+    };
     KillTimer(hwnd, SAVE_TIMER);
     remember_window(hwnd);
-    ShowWindow(hwnd, SW_HIDE);
+    ShowWindow(hwnd, target);
 }
 
 unsafe fn register_tray(hwnd: HWND, icon: *mut std::ffi::c_void) -> bool {
@@ -625,24 +633,35 @@ unsafe fn cancel_drag(hwnd: HWND) {
     if drag.is_some_and(|d|d.started) {with_state(|s|s.last_drag_resized=true);remember_window(hwnd);}
 }
 
-unsafe fn chrome_key(hwnd: HWND,msg:u32,key:WPARAM)->bool {
-    if !matches!(msg,WM_KEYDOWN|WM_SYSKEYDOWN) || GetKeyState(VK_CONTROL)>=0 || GetKeyState(0x12)>=0 {return false;}
+fn is_chrome_shortcut(msg: u32, key: WPARAM, ctrl: bool, left_alt: bool, right_alt: bool) -> bool {
+    // AltGr produces Ctrl+Alt on many international keyboards. Reserve
+    // only explicit left-Alt shortcuts; never consume right-Alt typing.
+    matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN)
+        && ctrl && left_alt && !right_alt
+        && matches!(key, 0x52 | 0x43 | 0x25..=0x28)
+}
+
+unsafe fn chrome_key(hwnd: HWND, msg: u32, key: WPARAM) -> bool {
+    if !is_chrome_shortcut(msg, key, GetKeyState(VK_CONTROL)<0, GetKeyState(VK_LMENU)<0, GetKeyState(VK_RMENU)<0) {
+        return false;
+    }
     match key {
         0x52 => toggle_roll(hwnd),
         0x43 => crate::accent::open(hwnd),
         0x25..=0x28 => {
-            if let Some((normal,false))=with_state(|s|(s.normal_bounds,s.rolled)) {
-                let step=chrome::dip(hwnd,16);
-                let normal=match key {
-                    0x25=>Bounds{width:normal.width+step,..normal},
-                    0x27=>Bounds{width:normal.width-step,..normal},
-                    0x26=>Bounds{height:normal.height+step,..normal},
-                    _=>Bounds{height:normal.height-step,..normal},
+            if let Some((normal, false)) = with_state(|s| (s.normal_bounds, s.rolled)) {
+                let step = chrome::dip(hwnd, 16);
+                let normal = match key {
+                    0x25 => Bounds { width: normal.width + step, ..normal },
+                    0x27 => Bounds { width: normal.width - step, ..normal },
+                    0x26 => Bounds { height: normal.height + step, ..normal },
+                    _ => Bounds { height: normal.height - step, ..normal },
                 };
-                position_anchor(hwnd,normal);remember_window(hwnd);
+                position_anchor(hwnd, normal);
+                remember_window(hwnd);
             }
         }
-        _=>return false,
+        _ => return false,
     }
     true
 }
@@ -1112,6 +1131,33 @@ pub fn run() {
 
 
 #[cfg(test)]
+mod policy_tests {
+    use super::*;
+
+    #[test]
+    fn hide_never_selects_exit_and_refuses_unsaved_edits() {
+        assert_eq!(hide_destination(Ok(()), true).unwrap(), SW_HIDE);
+        assert_eq!(hide_destination(Ok(()), false).unwrap(), SW_MINIMIZE);
+        for tray_ready in [true, false] {
+            let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked fixture");
+            assert_eq!(hide_destination(Err(denied), tray_ready).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        }
+    }
+
+    #[test]
+    fn altgr_does_not_activate_chrome_shortcuts() {
+        for key in [0x52, 0x43, 0x25, 0x26, 0x27, 0x28] {
+            assert!(is_chrome_shortcut(WM_SYSKEYDOWN, key, true, true, false));
+            assert!(!is_chrome_shortcut(WM_SYSKEYDOWN, key, true, false, true));
+            assert!(!is_chrome_shortcut(WM_SYSKEYDOWN, key, true, true, true));
+            assert!(!is_chrome_shortcut(WM_KEYDOWN, key, true, false, false));
+            assert!(!is_chrome_shortcut(WM_CHAR, key, true, true, false));
+        }
+        assert!(!is_chrome_shortcut(WM_SYSKEYDOWN, 0x45, true, true, false));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1269,6 +1315,23 @@ mod tests {
             assert!(with_state(|s|s.panes.get(&1).unwrap().markdown).unwrap());
             assert_eq!(rich::text(with_state(|s|s.edit).unwrap(),false).unwrap(),source);
             assert_eq!(std::fs::read(dir.join("note-2.txt")).unwrap(),original_bytes);
+
+            // No notification icon was registered by this fixture. A locked
+            // active note must stay recoverable; after releasing the lock,
+            // the actual X command saves and minimizes without exiting.
+            use std::os::windows::fs::OpenOptionsExt;
+            let active = with_state(|s| s.edit).unwrap();
+            let file = dir.join("note-2.txt");
+            let lock = std::fs::OpenOptions::new().read(true).share_mode(1).open(&file).unwrap();
+            assert_ne!(SetWindowTextW(active, wide("save refusal fixture").as_ptr()), 0);
+            assert!(hide_destination(save_now(), false).is_err());
+            assert_eq!(std::fs::read(&file).unwrap(), original_bytes);
+            assert_eq!(editor_text(active).unwrap(), "save refusal fixture");
+            drop(lock);
+            SendMessageW(bar.close, 0x00f5, 0, 0);
+            assert_ne!(IsIconic(hwnd), 0, "without tray registration, X must minimize");
+            assert_eq!(core::load_tab(&dir,1).unwrap(), "save refusal fixture");
+            assert!(with_state(|s| !s.tray_ready).unwrap());
 
             DestroyWindow(hwnd);
             STATE.with(|cell| { cell.borrow_mut().take(); });
