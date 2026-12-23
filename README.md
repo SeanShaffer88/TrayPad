@@ -1,9 +1,22 @@
 # TrayPad
 
-A bare AMOLED notepad for Windows: a black editor, a red drag strip,
-and unlabeled tabs along the bottom. No menu or status bar.
+A bare AMOLED notepad for Windows: a black editor, a dark red drag strip,
+and unlabeled tabs along the bottom. No editor menus or status bar; the
+notification icon has a small right-click menu.
 
 Built the TrayVault way: pure Rust, no third-party crates, raw Win32.
+The standalone app is local-only and does not need an internet connection.
+
+## Current stable release
+
+**[TrayPad 1.4.1](https://github.com/SeanShaffer88/TrayPad/releases/tag/v1.4.1)** — Windows 11 x64.
+
+- [Windows Setup](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.4.1/TrayPad-v1.4.1-x64-Setup.exe)
+- [Standalone ZIP](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.4.1/TrayPad-v1.4.1-windows-x64.zip)
+- [SHA-256 checksums](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.4.1/SHA256SUMS.txt)
+
+1.4.1 addresses installer terminal flashes with AppWrap 1.16.3 and preserves
+existing notes and preferences. The editor features from 1.4.0 are unchanged.
 
 ## Screenshot
 
@@ -77,20 +90,38 @@ TrayPad has no third-party Rust crates or telemetry.
 
 ## Install or run without setup
 
-Run the AppWrap setup for a per-user install, or extract the standalone ZIP.
-Setup offers **Start TrayPad at login** as an unchecked shortcut option.
-When enabled, it starts TrayPad in the notification area without showing
-the editor. Removing the installation preserves your note and settings.
+Run Windows Setup for a current-user installation, or extract the standalone
+ZIP and launch `TrayPad.exe` without installing it. Both use the same executable
+and save notes under the current user's %APPDATA%\TrayPad folder.
+
+- A fresh setup offers **Start TrayPad at login**, unchecked by default.
+  When enabled, it starts TrayPad in the notification area without opening
+  the editor.
+- On a verified compatible current-user upgrade, Setup shows only progress
+  and closes automatically. It remembers the existing desktop, Start menu
+  and login shortcut selections. If TrayPad was running, Setup closes it
+  normally so it can save its state, then relaunches TrayPad once.
+  If it was closed, Setup leaves it closed. Incompatible or unverified
+  installations require review instead of silently replacing files.
+- Removing TrayPad via Windows Installed Apps preserves all note files,
+  including closed tabs, Markdown preferences, zoom, Always On Top, and
+  window placement. A new installation can reuse that data.
+
+AppWrap 1.16.3 uses console-free installation helpers. Native Windows 11
+qualification of the exact 1.4.1 Setup observed no terminal or PowerShell
+windows during clean installation, a running 1.4.0 upgrade, registered
+uninstall, or Windows Settings removal. This is measured guest evidence,
+not a guarantee about every Windows configuration or third-party process.
+The Setup payload is AppWrap-signed; it is not Windows Authenticode-signed.
 
 Maintainers: the Setup compiler/runtime is pinned by
-
 [packaging/AppWrapRuntime.json](packaging/AppWrapRuntime.json). Use the exact
-reviewed runtime with "packaging/Build-AppWrapSetup.ps1"; it refuses a different
+reviewed runtime with `packaging/Build-AppWrapSetup.ps1`; it refuses a different
 runtime, verifies the signed payload and compares the resulting executable
 prefix and build receipt before accepting the Setup. The standalone executable
 does not depend on AppWrap.
 
-## Downloads and changes
+## Release history and license
 
 - [GitHub releases](https://github.com/SeanShaffer88/TrayPad/releases)
 - [Changelog](CHANGELOG.md)
