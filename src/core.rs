@@ -33,7 +33,7 @@ pub fn save_tab(dir: &Path, index: usize, text: &str) -> std::io::Result<()> {
     atomic_write(dir, &note_name(index), text.as_bytes())
 }
 
-fn atomic_write(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn atomic_write(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -76,6 +76,7 @@ pub fn load_tab(dir: &Path, index: usize) -> std::io::Result<String> {
 }
 
 pub const MAX_TABS: usize = 12;
+const MAX_UNDO: usize = 3;
 const MAX_NOTES: usize = 16_384;
 const MAX_TAB_BYTES: usize = 128 * 1024;
 const TABS_FILE: &str = "tabs.txt";
@@ -123,6 +124,7 @@ fn note_name(index: usize) -> String {
 pub struct Tabs {
     open: Vec<usize>,
     closed: Vec<usize>,
+    archived: Vec<usize>,
     active: usize,
 }
 
@@ -131,6 +133,7 @@ impl Default for Tabs {
         Self {
             open: vec![0],
             closed: vec![],
+            archived: vec![],
             active: 0,
         }
     }
@@ -169,7 +172,7 @@ impl Tabs {
                 "TrayPad supports up to 12 open tabs.",
             ));
         }
-        let id = self.open.len() + self.closed.len();
+        let id = self.open.len() + self.closed.len() + self.archived.len();
         if id >= MAX_NOTES {
             return Err(std::io::Error::other(
                 "The note store is full. Reopen a closed tab.",
@@ -190,6 +193,7 @@ impl Tabs {
         }
         self.open.remove(position);
         self.closed.push(closing);
+        self.archive_excess();
         if self.active == closing {
             self.active = self.open[position.min(self.count() - 1)];
         }
@@ -205,10 +209,16 @@ impl Tabs {
         }
     }
 
+    fn archive_excess(&mut self) {
+        let excess = self.closed.len().saturating_sub(MAX_UNDO);
+        self.archived.extend(self.closed.drain(..excess));
+    }
+
     fn valid(&self) -> bool {
-        let total = self.open.len() + self.closed.len();
+        let total = self.open.len() + self.closed.len() + self.archived.len();
         if self.open.is_empty()
             || self.open.len() > MAX_TABS
+            || self.closed.len() > MAX_UNDO
             || total > MAX_NOTES
             || !self.open.contains(&self.active)
         {
@@ -217,7 +227,7 @@ impl Tabs {
         // Every allocated ID must be represented exactly once. A closed note
         // keeps its filename, and a new note must never reuse that ID.
         let mut used = vec![false; total];
-        self.open.iter().chain(&self.closed).all(|&id| {
+        self.open.iter().chain(&self.closed).chain(&self.archived).all(|&id| {
             used.get_mut(id)
                 .is_some_and(|seen| !std::mem::replace(seen, true))
         })
@@ -250,7 +260,7 @@ pub fn load_tabs(dir: &Path) -> std::io::Result<Tabs> {
         text.and_then(|value| value.parse::<usize>().ok())
             .ok_or_else(invalid)
     };
-    let tabs = match version {
+    let mut tabs = match version {
         "traypad-tabs-v1" => {
             let count = number(parts.next())?;
             let active = number(parts.next())?;
@@ -260,14 +270,16 @@ pub fn load_tabs(dir: &Path) -> std::io::Result<Tabs> {
             Tabs {
                 open: (0..count).collect(),
                 closed: vec![],
+                archived: vec![],
                 active,
             }
         }
-        "traypad-tabs-v2" => {
+        "traypad-tabs-v2" | "traypad-tabs-v3" => {
             let active = number(parts.next())?;
             let open_count = number(parts.next())?;
             let closed_count = number(parts.next())?;
-            if !(1..=MAX_TABS).contains(&open_count) || closed_count > MAX_NOTES - open_count {
+            let archived_count = if version == "traypad-tabs-v3" { number(parts.next())? } else { 0 };
+            if !(1..=MAX_TABS).contains(&open_count) || closed_count > MAX_NOTES - open_count || archived_count > MAX_NOTES - open_count - closed_count || (version == "traypad-tabs-v3" && closed_count > MAX_UNDO) {
                 return Err(invalid());
             }
             let open = (0..open_count)
@@ -276,14 +288,17 @@ pub fn load_tabs(dir: &Path) -> std::io::Result<Tabs> {
             let closed = (0..closed_count)
                 .map(|_| number(parts.next()))
                 .collect::<Result<_, _>>()?;
+            let archived = (0..archived_count).map(|_| number(parts.next())).collect::<Result<_, _>>()?;
             Tabs {
                 open,
                 closed,
+                archived,
                 active,
             }
         }
         _ => return Err(invalid()),
     };
+    if version == "traypad-tabs-v2" { tabs.archive_excess(); }
     if parts.next().is_some() || !tabs.valid() {
         return Err(invalid());
     }
@@ -296,12 +311,13 @@ pub fn save_tabs(dir: &Path, tabs: &Tabs) -> std::io::Result<()> {
         return Err(std::io::Error::other("Invalid tab selection."));
     }
     let mut data = format!(
-        "traypad-tabs-v2\n{} {} {}\n",
+        "traypad-tabs-v3\n{} {} {} {}\n",
         tabs.active,
         tabs.open.len(),
-        tabs.closed.len()
+        tabs.closed.len(),
+        tabs.archived.len()
     );
-    for id in tabs.open.iter().chain(&tabs.closed) {
+    for id in tabs.open.iter().chain(&tabs.closed).chain(&tabs.archived) {
         let _ = write!(data, "{id} ");
     }
     data.push('\n');
@@ -464,6 +480,29 @@ mod tests {
     }
 
     #[test]
+    fn old_closed_history_migrates_to_three_without_reusing_or_removing_notes() {
+        let dir=temp_dir("undo-three");
+        for id in 0..6 {save_tab(&dir,id,&format!("note {id}")).unwrap();}
+        fs::write(dir.join(TABS_FILE),"traypad-tabs-v2 5 1 5 5 0 1 2 3 4").unwrap();
+        save_markdown(&dir,3,true).unwrap();
+        let mut tabs=load_tabs(&dir).unwrap();
+        assert_eq!(tabs.closed,vec![2,3,4]);assert_eq!(tabs.archived,vec![0,1]);
+        save_tabs(&dir,&tabs).unwrap();
+        tabs=load_tabs(&dir).unwrap();
+        for want in [4,3,2] {tabs.undo_close();assert_eq!(tabs.active_id(),want);}
+        assert!(!tabs.can_undo());tabs.undo_close();assert_eq!(tabs.active_id(),2);
+        tabs.add().unwrap();assert_eq!(tabs.active_id(),6);
+        assert!(load_markdown(&dir,3));
+        for id in 0..6 {assert_eq!(load_tab(&dir,id).unwrap(),format!("note {id}"));}
+        for id in [5,4,3,2] {let pos=tabs.open.iter().position(|&x|x==id).unwrap();tabs.close(pos).unwrap();}
+        save_tabs(&dir,&tabs).unwrap();
+        let mut tabs=load_tabs(&dir).unwrap();
+        for want in [2,3,4] {tabs.undo_close();assert_eq!(tabs.active_id(),want);}
+        assert!(!tabs.can_undo());assert!(tabs.archived.contains(&5));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn invalid_inventory_never_overwrites_notes() {
         let dir = temp_dir("tab-metadata");
         save_text(&dir, "keep first").unwrap();
@@ -475,6 +514,9 @@ mod tests {
             "traypad-tabs-v2 0 1 1 0 0",
             "traypad-tabs-v2 1 1 0 0",
             "traypad-tabs-v2 0 1 2 0 1",
+            "traypad-tabs-v3 0 1 1 1 0 1 1",
+            "traypad-tabs-v3 0 1 4 0 0 1 2 3 4",
+            "traypad-tabs-v3 0 1 0 16384 0",
         ] {
             fs::write(dir.join(TABS_FILE), invalid).unwrap();
             assert_eq!(

@@ -63,3 +63,47 @@ are separate release gates.
 Use Test-WindowFeatures.ps1 for the exact standalone ZIP after extraction and
 relocation; this independently tests the note editor's source preservation and
 window/tab native behavior rather than inferring it from installer success.
+
+## Anchored editor candidate
+
+The existing guest-only Test-WindowFeatures and Test-TaskbarToggle scripts
+exercise real pointer resizing, roll/restore/no free drag, X hides instead of
+exit, color wheel preview / cancel / apply / restart, and the v2-to-v3
+three-undo migration without rewriting source. Their new assertions require
+the anchored candidate, not the 1.4.1 package. The explicit -Baseline taskbar
+probe still tests the previous minimize failure. In a qualified guest, repeat
+native controls on a small work area, changed taskbar/work area and mixed DPI
+monitors, including unplug/reconfigure and negative monitor coordinates.
+Capture only the synthetic guest window, including the picker and rolled bar.
+
+The installer lifecycle script's fixed 1.4.1 receipts are historical until a
+new exact versioned candidate and runtime are staged. For that candidate,
+require all original gates, explicitly qualify hidden running TrayPad update,
+and compare all unchanged note/format/zoom/topmost hashes. The expanded
+window placement's intentional v1-to-v2 migration must be checked against the
+actual window rectangle, work area and DPI; do not waive preservation or
+silently accept arbitrary changed metadata. No host installation or real
+profile is needed.
+
+
+### Exact staged-runtime hidden predecessor fixture
+
+`Start-HiddenTrayPredecessor.ps1` and `Test-HiddenTrayUpdate.ps1`
+qualify a disposable, offline Windows 11 guest only. Use the unchanged
+public 1.4.1 package, exact same publisher pin and literal mixed-separator
+installation receipt; preselect desktop-off and startup-on with Start Menu on.
+Seed only synthetic note and settings files and provide their exact manifest.
+Run each hidden mode (startup tray and dismissal) from a verified predecessor
+baseline. Verify exact previous and candidate payload/Setup and the two
+calibrated observer hashes, record old/new PID ownership and zero-click
+completion, and independently review initial visible frames. The candidate
+must preserve legacy profile hashes before deliberate graceful exit; after
+exit, only the intended v1-to-v2 placement migration may change, and it must
+match the actual anchored physical rectangle and DPI. Re-run installed Windows
+Settings removal and registered uninstall separately; no installer is
+qualified by source tests alone.
+
+AppWrap 1.16.4 hosted-stage-only provenance permits a private synthetic
+qualification build using `-QualificationOnly`. The ordinary build command
+fails closed until its exact runtime is independently verified in the public
+AppWrap MSI and the pin is updated. The private Setup is not a public release.

@@ -195,7 +195,7 @@ fn format(px: i32, dpi: u32, style: Option<Style>) -> CharFormat {
         size: std::mem::size_of::<CharFormat>() as u32,
         mask: CFM_BOLD | CFM_ITALIC | CFM_COLOR | CFM_SIZE | CFM_FACE,
         effects,
-        height: (px + extra) * 1440 / dpi.max(96) as i32,
+        height: px * 1440 / dpi.max(96) as i32 + extra*15,
         offset: 0,
         color,
         charset: 1,

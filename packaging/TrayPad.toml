@@ -3,7 +3,7 @@ schema_version = 1
 [package]
 id = "traypad"
 name = "TrayPad"
-version = "1.4.1"
+version = "1.5.0"
 publisher = "Sean Shaffer"
 description = "A bare AMOLED notepad for Windows."
 main_executable = "TrayPad.exe"
@@ -18,6 +18,9 @@ default_scope = "per_user"
 default_dir = "{localappdata}/Programs/TrayPad"
 architectures = ["x64"]
 launch_after_install = true
+# Signed exact-class opt-in for current-user graceful automatic upgrades.
+upgrade_close_window_class = "TrayPadWindow"
+upgrade_hidden_restart_flag = "--tray"
 
 [[components]]
 id = "core"
@@ -62,4 +65,5 @@ arguments = []
 description = "Launch TrayPad"
 
 [security]
+require_payload_signature = true
 trusted_public_keys = ["f482341f05d581aef50306a5481cb97e0bb30ce2f78024bba3d181a412660700"]

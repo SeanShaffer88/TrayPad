@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string]$AppWrap,
     [Parameter(Mandatory)][string]$TrayPadExe,
     [Parameter(Mandatory)][string]$SigningKey,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [switch]$QualificationOnly
 )
 
 Set-StrictMode -Version Latest
@@ -19,6 +20,19 @@ if ($runtime.schema_version -ne 1 -or $runtime.runtime_sha256 -notmatch '^[0-9a-
     $runtime.runtime_sha256 -cne $actualRuntimeHash -or
     (Get-Item -LiteralPath $compiler).Length -ne $runtime.runtime_bytes) {
     throw 'AppWrap runtime does not match the reviewed TrayPad packaging pin.'
+}
+# A not-yet-public runtime pin exists only for the isolated qualification
+# package. It must never silently pass through the normal release path.
+$source = $runtime.PSObject.Properties['provenance']
+$stageOnly = $source -and $source.Value -ceq 'hosted-stage-only'
+if ($QualificationOnly) {
+    if (!$stageOnly -or $runtime.release_tag -or $runtime.public_msi_url -or $runtime.public_msi_sha256) {
+        throw 'QualificationOnly requires a staged-only runtime pin, not a public release record.'
+    }
+} elseif ($stageOnly -or $runtime.release_tag -cne "v$($runtime.appwrap_version)" -or
+    $runtime.public_msi_sha256 -notmatch '^[0-9a-f]{64}$' -or
+    $runtime.public_msi_url -cne "https://github.com/SeanShaffer88/AppWrap/releases/download/$($runtime.release_tag)/AppWrap-$($runtime.release_tag)-x64-Setup.msi") {
+    throw 'Public AppWrap runtime release provenance is required. Staged bytes are for isolated qualification only.'
 }
 $sourceExeHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
 $version = [regex]::Match($definition, '(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"\r?$').Groups[1].Value

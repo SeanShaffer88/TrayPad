@@ -1,26 +1,31 @@
 # TrayPad
 
-A bare AMOLED notepad for Windows: a black editor, a dark red drag strip,
+A bare AMOLED notepad for Windows: a black editor, customizable accent strips,
 and unlabeled tabs along the bottom. No editor menus or status bar; the
 notification icon has a small right-click menu.
 
 Built the TrayVault way: pure Rust, no third-party crates, raw Win32.
 The standalone app is local-only and does not need an internet connection.
 
-## Current stable release
+## Current release
 
-**[TrayPad 1.4.1](https://github.com/SeanShaffer88/TrayPad/releases/tag/v1.4.1)** — Windows 11 x64.
+**[TrayPad 1.5.0](https://github.com/SeanShaffer88/TrayPad/releases/tag/v1.5.0)** — Windows 11 x64.
 
-- [Windows Setup](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.4.1/TrayPad-v1.4.1-x64-Setup.exe)
-- [Standalone ZIP](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.4.1/TrayPad-v1.4.1-windows-x64.zip)
-- [SHA-256 checksums](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.4.1/SHA256SUMS.txt)
+- [Windows Setup](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.5.0/TrayPad-v1.5.0-x64-Setup.exe)
+- [Standalone ZIP](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.5.0/TrayPad-v1.5.0-windows-x64.zip)
+- [SHA-256 checksums](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.5.0/SHA256SUMS.txt)
 
-1.4.1 addresses installer terminal flashes with AppWrap 1.16.3 and preserves
-existing notes and preferences. The editor features from 1.4.0 are unchanged.
+1.5.0 anchors the editor to the bottom-right of the monitor's work area,
+adds customizable accent colors and restores the last three closed notes.
+Setup uses the public AppWrap 1.16.4 runtime to preserve the previous running
+and visible state during verified upgrades, including a hidden tray-only editor.
 
 ## Screenshot
 
-![TrayPad’s black, title-bar-free editor on Windows](docs/traypad-screenshot.jpg)
+![TrayPad's earlier black, title-bar-free editor on Windows](docs/traypad-screenshot.jpg)
+
+The 1.4.1 screenshot shows the original compact layout. In 1.5.0, the editor
+is anchored and the upper and left accent strips resize it.
 
 ## Use
 
@@ -28,30 +33,39 @@ existing notes and preferences. The editor features from 1.4.0 are unchanged.
   the hidden-icons arrow if Windows puts it there. Right-click for **Always On Top**
   (remembered across restarts) or **Exit TrayPad**.
 - Click the taskbar button to minimize the active editor or restore it. The
-  button stays while minimized, but disappears when TrayPad is hidden in the
-  notification area.
+  button stays while minimized but disappears when TrayPad is hidden in the tray.
 - **Ctrl + A** selects all text. **Ctrl + scroll** changes the text size.
   **Ctrl + 0** restores the default 20-pixel size.
-- Drag the red strip at the top to move the window. Drag an outer edge or
-  corner to resize it. Double-click the red strip to roll the window up to
-  just the strip; double-click again to restore the previous expanded size.
-  The rolled strip stays movable. Restart opens the remembered expanded size.
+- The editor is fixed to the bottom-right of the selected monitor's usable
+  work area. Resize vertically using the top accent strip and horizontally
+  using the left strip. Neither strip moves the window. Double-click the top
+  strip to roll up or restore the previous expanded size.
+- The X saves and hides TrayPad, or minimizes it if the tray icon is unavailable.
+  **Esc** saves and hides. **Exit TrayPad** closes it normally. Text also saves
+  as you type. Restart opens the remembered expanded size.
+- Right-click the top strip to choose an accent using a color wheel, brightness
+  rail, or RGB hex input. Changes preview immediately. Apply saves; Cancel
+  restores the previous accent. Very dark shades are lifted enough to remain
+  visible against black. The active-tab underline follows the shared accent.
+- Keyboard alternatives: **Ctrl + left Alt + R** rolls or restores;
+  **Ctrl + left Alt + C** opens the accent picker; **Ctrl + left Alt + arrows**
+  adjust width or height in 16-DIP steps. Right Alt (AltGr) stays available for
+  international text input.
 - The scrollbar appears while the note scrolls and hides again when idle.
 - Click **+** or press **Ctrl + T** to add a tab. Click a blank tab to switch.
-  The active tab has a red underline; white lines separate the tabs.
+  The active tab has the accent underline; white lines separate the tabs.
   **Ctrl + Tab** and **Ctrl + Shift + Tab** cycle through up to 12 tabs.
   TrayPad reopens the last tab you selected. Double-click a tab to toggle plain
-  text or editable Markdown. A small white dot identifies Markdown tabs; the
-  red selection line still identifies the active tab. Markdown styles headings,
-  lists, quotes, emphasis, strong text and code, and keeps delimiters editable.
-  It is a deliberately small native syntax formatter, not a full Markdown
-  renderer; all source stays plain UTF-8 and large notes remain editable.
+  text or editable Markdown. A small white dot identifies Markdown tabs.
+  Markdown styles headings, lists, quotes, emphasis, strong text and code,
+  and keeps delimiters editable. It is a deliberately small native syntax
+  formatter, not a full Markdown renderer; all source stays plain UTF-8.
 - Middle-click a tab to close it. Click the undo arrow beside + or press
-  Ctrl + Shift + T to reopen the most recently closed tab. Closed notes are
-  saved, including after restart. Closing the only tab opens a blank one.
-- **Esc** saves and hides the window. Text also saves as you type.
-- TrayPad restores the last window position and size. If a display is gone,
-  it fits the window inside a current display.
+  **Ctrl + Shift + T** to restore the last three closed tabs in reverse order,
+  including after restart. Older closed notes remain on disk and note IDs
+  are never reused. Closing the only tab opens a blank one.
+- Expanded width, height and DPI are saved. The previous location converts
+  to the anchored layout. If a display is gone, TrayPad uses a current display.
 
 ## Local data
 
@@ -61,16 +75,18 @@ TrayPad stores these plain-text files in `%APPDATA%\TrayPad\`:
 | --- | --- |
 | `notes.txt` | First tab, unchanged from older versions; UTF-8. |
 | `note-2.txt` and later | Additional tabs as they are edited. |
-| `tabs.txt` | Open tabs, selected tab, and closed-tab history. |
-| `zoom.txt` | The text size as an integer in pixels. The default is 20. |
-| `window.txt` | `traypad-window-v1` followed by expanded x, y, width, and height in pixels. |
+| `tabs.txt` | Open tabs, selected tab, and closed-tab history; reads v1/v2 and writes v3 after a tab change. |
+| `zoom.txt` | Text size as an integer in pixels. Default: 20. |
+| `window.txt` | `traypad-window-v2` anchored expanded placement and DPI; reads the former v1 format. |
 | `topmost.txt` | Always On Top preference. |
-| `format-1.txt` and later | Per-note text/Markdown presentation preference; existing note filenames and the tab inventory are unchanged. |
+| `format-1.txt` and later | Per-note text/Markdown preference, using existing note filenames. |
+| `accent.txt` | Persisted accent preference. |
 
-If the note is locked or cannot be read in full, TrayPad shows an error
-and exits without replacing it. Fix the problem and open TrayPad again.
-If saving fails on close, the window stays open. Copy your edits or
-release the lock and press **Esc** again to retry.
+Back up the profile before downgrading; older executables cannot read v3 tab
+inventories and refuse them rather than overwrite notes. If a note is locked
+or cannot be read in full, TrayPad shows an error and exits without replacing
+it. Fix the problem and reopen TrayPad. If saving fails on close, the window
+stays open. Copy your edits or release the lock and press **Esc** to retry.
 
 ## Build from source
 
@@ -92,40 +108,42 @@ TrayPad has no third-party Rust crates or telemetry.
 
 Run Windows Setup for a current-user installation, or extract the standalone
 ZIP and launch `TrayPad.exe` without installing it. Both use the same executable
-and save notes under the current user's %APPDATA%\TrayPad folder.
+and save notes under the current user's `%APPDATA%\TrayPad\` folder.
 
 - A fresh setup offers **Start TrayPad at login**, unchecked by default.
   When enabled, it starts TrayPad in the notification area without opening
   the editor.
 - On a verified compatible current-user upgrade, Setup shows only progress
-  and closes automatically. It remembers the existing desktop, Start menu
-  and login shortcut selections. If TrayPad was running, Setup closes it
-  normally so it can save its state, then relaunches TrayPad once.
+  and closes automatically. It remembers the desktop, Start menu, and login
+  shortcut selections. If TrayPad was running, Setup closes it normally so
+  it can save, then reopens it once in the previous visible or hidden state.
   If it was closed, Setup leaves it closed. Incompatible or unverified
   installations require review instead of silently replacing files.
-- **Known 1.4.1 upgrade limitation:** If TrayPad is running only in the
-  notification area with its editor hidden, Setup may report that the
-  application is still running and stop before changing installation files.
-  Open the editor from the tray icon and retry, or right-click the tray icon,
-  choose **Exit TrayPad**, and rerun Setup. If you exit TrayPad first, open it
-  again after the upgrade. Do not use Task Manager to force it closed.
+- If a verified running upgrade fails before installation writes begin, Setup
+  can reopen the verified previous app in its prior state. It reports the
+  failure; do not force-close the process or assume an update completed.
 - Removing TrayPad via Windows Installed Apps preserves all note files,
-  including closed tabs, Markdown preferences, zoom, Always On Top, and
-  window placement. A new installation can reuse that data.
+  including closed tabs, Markdown preferences, zoom, Always On Top, accent,
+  and window placement. A new installation can reuse that data.
 
-AppWrap 1.16.3 uses console-free installation helpers. Native Windows 11
-qualification of the exact 1.4.1 Setup observed no terminal or PowerShell
-windows during clean installation, a running 1.4.0 upgrade, registered
-uninstall, or Windows Settings removal. This is measured guest evidence,
-not a guarantee about every Windows configuration or third-party process.
-The Setup payload is AppWrap-signed; it is not Windows Authenticode-signed.
+Native Windows 11 tests of the exact 1.5.0 Setup checked upgrades from
+1.4.1 with the editor visible, startup-hidden, hidden after dismissal, and
+closed. All restored the intended state and retained synthetic notes and
+shortcut choices. A controlled pre-write backup lock also verified reopening
+of the previous hidden application without changing its installation or data.
+No terminal or PowerShell windows were observed during the qualified upgrades
+or registered removals. First-render recording observed the progress window
+rather than AppWrap Studio. This is measured guest evidence, not a guarantee
+about every Windows configuration, sub-sample-duration flashes, or third-party
+process. Physical mixed-DPI monitors remain separate from single-display scale
+tests. The Setup payload is AppWrap-signed; it is not Windows Authenticode-signed.
 
-Maintainers: the Setup compiler/runtime is pinned by
+Maintainers: the public Setup compiler/runtime is pinned by
 [packaging/AppWrapRuntime.json](packaging/AppWrapRuntime.json). Use the exact
-reviewed runtime with `packaging/Build-AppWrapSetup.ps1`; it refuses a different
-runtime, verifies the signed payload and compares the resulting executable
-prefix and build receipt before accepting the Setup. The standalone executable
-does not depend on AppWrap.
+reviewed runtime with `packaging/Build-AppWrapSetup.ps1`; it refuses different
+or privately staged runtime bytes in the normal release path, verifies the
+signed payload and compares the executable prefix and build receipt before
+accepting Setup. The standalone executable does not depend on AppWrap.
 
 ## Release history and license
 

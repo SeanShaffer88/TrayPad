@@ -92,7 +92,10 @@ pub const ICON_BIG: WPARAM = 1;
 pub const IMAGE_ICON: u32 = 1;
 pub const LR_SHARED: u32 = 0x0000_8000;
 pub const SW_HIDE: i32 = 0;
+pub const SW_MINIMIZE: i32 = 6;
 pub const VK_CONTROL: i32 = 0x11;
+pub const VK_LMENU: i32 = 0xA4;
+pub const VK_RMENU: i32 = 0xA5;
 pub const MONITOR_DEFAULT_TO_PRIMARY: u32 = 1;
 pub const MONITOR_DEFAULT_TO_NEAREST: u32 = 2;
 pub const WS_CHILD: u32 = 0x4000_0000;
@@ -342,3 +345,31 @@ extern "system" {
     pub fn SetCapture(hwnd: HWND) -> HWND;
     pub fn ReleaseCapture() -> BOOL;
 }
+
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_LBUTTONUP: u32 = 0x0202;
+pub const WM_MOUSEMOVE: u32 = 0x0200;
+pub const WM_RBUTTONUP: u32 = 0x0205;
+pub const WM_CAPTURECHANGED: u32 = 0x0215;
+pub const WM_CANCELMODE: u32 = 0x001F;
+pub const WM_SETCURSOR: u32 = 0x0020;
+pub const WM_SETTINGCHANGE: u32 = 0x001A;
+pub const WM_DISPLAYCHANGE: u32 = 0x007E;
+pub const WM_SYSCOMMAND: u32 = 0x0112;
+pub const WM_SYSKEYDOWN: u32 = 0x0104;
+pub const WM_CONTEXTMENU: u32 = 0x007B;
+#[link(name = "user32")]
+extern "system" {
+    pub fn ScreenToClient(hwnd: HWND, point: *mut Point) -> BOOL;
+    pub fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
+    pub fn SetCursor(cursor: HCURSOR) -> HCURSOR;
+    pub fn GetParent(hwnd: HWND) -> HWND;
+    pub fn SetThreadDpiAwarenessContext(context:*mut c_void)->*mut c_void;
+    pub fn SetProcessDpiAwarenessContext(context: *mut c_void)->BOOL;
+    pub fn IsDialogMessageW(hwnd: HWND, msg: *const Msg)->BOOL;
+}
+
+#[link(name="gdi32")]
+extern "system" {pub fn GetStockObject(index:i32)->*mut c_void;pub fn SetBkMode(dc:HDC,mode:i32)->i32;pub fn SelectObject(dc:HDC,obj:*mut c_void)->*mut c_void;}
+#[link(name="user32")]
+extern "system" {pub fn DrawTextW(dc:HDC,text:*const u16,count:i32,rect:*mut Rect,flags:u32)->i32;}
