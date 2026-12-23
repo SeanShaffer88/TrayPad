@@ -1,31 +1,72 @@
+<div align="center">
+
+<img src="docs/traypad-icon.png" alt="TrayPad application icon" width="112">
+
 # TrayPad
 
-A bare AMOLED notepad for Windows: a black editor, customizable accent strips,
-and unlabeled tabs along the bottom. No editor menus or status bar; the
-notification icon has a small right-click menu.
+**A notepad that lives in your notification area.**
 
-Built the TrayVault way: pure Rust, no third-party crates, raw Win32.
-The standalone app is local-only and does not need an internet connection.
+A black AMOLED editor, customizable accent strips, unlabeled tabs, and instant access to your own notes on Windows 11 x64.
 
-## Current release
+**Documentation:** **English** · [Español](docs/i18n/README.es.md) · [Français](docs/i18n/README.fr.md) · [Deutsch](docs/i18n/README.de.md) · [Italiano](docs/i18n/README.it.md) · [Português (Brasil)](docs/i18n/README.pt-BR.md) · [Polski](docs/i18n/README.pl.md) · [日本語](docs/i18n/README.ja.md) · [简体中文](docs/i18n/README.zh-Hans.md)
 
-**[TrayPad 1.5.0](https://github.com/SeanShaffer88/TrayPad/releases/tag/v1.5.0)** — Windows 11 x64.
+[Download](#start-here) · [Quick start](#quick-start) · [Use](#use) · [Local data](#local-data) · [Changelog](CHANGELOG.md)
 
-- [Windows Setup](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.5.0/TrayPad-v1.5.0-x64-Setup.exe)
-- [Standalone ZIP](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.5.0/TrayPad-v1.5.0-windows-x64.zip)
-- [SHA-256 checksums](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.5.0/SHA256SUMS.txt)
+[![Latest release](https://img.shields.io/github/v/release/SeanShaffer88/TrayPad?label=Stable)](https://github.com/SeanShaffer88/TrayPad/releases/latest)
+[![CI on main](https://github.com/SeanShaffer88/TrayPad/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SeanShaffer88/TrayPad/actions/workflows/ci.yml?query=branch%3Amain)
+[![Windows 11 x64](https://img.shields.io/badge/Windows-11%20x64-0078d4)](#start-here)
+[![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+</div>
+
+TrayPad keeps notes close at hand without an editor menu or status bar. Built the
+TrayVault way: pure Rust, no third-party crates, raw Win32. The standalone app
+is local-only, has no telemetry and needs no internet connection.
+
+## Start here
+
+**[Latest stable release](https://github.com/SeanShaffer88/TrayPad/releases/latest) · [All releases](https://github.com/SeanShaffer88/TrayPad/releases)**
+
+The verified release below is [TrayPad 1.5.0](https://github.com/SeanShaffer88/TrayPad/releases/tag/v1.5.0), for Windows 11 x64.
+
+| Choose a package | Download 1.5.0 | What you get |
+| --- | --- | --- |
+| Windows Setup (.exe) | [Download Setup](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.5.0/TrayPad-v1.5.0-x64-Setup.exe) | Current-user installation and optional login shortcut |
+| Standalone ZIP (.zip) | [Download ZIP](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.5.0/TrayPad-v1.5.0-windows-x64.zip) | Extract and run; notes still use your account's local TrayPad profile |
+| File integrity | [SHA256SUMS.txt](https://github.com/SeanShaffer88/TrayPad/releases/download/v1.5.0/SHA256SUMS.txt) | Compare the downloaded file with its published SHA-256 |
+
+**Download safely:** use the official GitHub release page and compare the
+downloaded file's SHA-256 with the published checksum. The Setup payload is
+AppWrap-signed, not Windows Authenticode-signed, and Windows may show a warning.
+Do not bypass warnings automatically; stop if the source or file cannot be
+verified. A matching checksum checks file integrity, not independent publisher
+authentication.
 
 1.5.0 anchors the editor to the bottom-right of the monitor's work area,
 adds customizable accent colors and restores the last three closed notes.
 Setup uses the public AppWrap 1.16.4 runtime to preserve the previous running
 and visible state during verified upgrades, including a hidden tray-only editor.
+See [installation and upgrade safeguards](#install-or-run-without-setup).
+
+The localized documentation links are machine-translated quick guides awaiting
+review. The detailed manual below remains canonical English; translations of
+documentation do not imply localized application UI.
+
+## Quick start
+
+1. Install Windows Setup or extract the standalone ZIP and open `TrayPad.exe`.
+2. Click the notification-area icon to show or hide the editor.
+3. Click **+** to make a tab; double-click a tab to switch plain text/Markdown.
+4. Resize from the upper or left accent strip; double-click the upper strip
+   to roll up or restore. Right-click it to pick your accent.
+5. Press **Esc** or the window X to save and hide. Your plain UTF-8 notes stay
+   in `%APPDATA%\TrayPad\`, whether using Setup or the ZIP.
 
 ## Screenshot
 
-![TrayPad's earlier black, title-bar-free editor on Windows](docs/traypad-screenshot.jpg)
+![TrayPad 1.5.0 black editor with red top and left resize strips, close button, three unlabeled tabs with active underline, and bottom undo and add-tab buttons](docs/traypad-1.5.0-screenshot.png)
 
-The 1.4.1 screenshot shows the original compact layout. In 1.5.0, the editor
-is anchored and the upper and left accent strips resize it.
+*Current TrayPad 1.5.0 window showing tabs, cropped from an owner-provided screenshot to remove surrounding desktop. The image contains no note content.*
 
 ## Use
 
