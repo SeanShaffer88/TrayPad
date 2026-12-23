@@ -50,7 +50,14 @@ function NormalUninstall{
  $entries=@(Entry)
  Need ($entries.Count -eq 1) 'Expected one registered per-user entry.'
  $m=[regex]::Match($entries[0].UninstallString,'^"([^"]+)"\s+(.+)$')
- Need ($m.Success -and (Test-Path -LiteralPath $m.Groups[1].Value -PathType Leaf) -and (Split-Path $m.Groups[1].Value) -ieq (Split-Path $installed)) 'Unexpected registered uninstaller.'
+ $state=Join-Path $env:LOCALAPPDATA 'AppWrap\State\traypad'
+ Need ($m.Success -and (Test-Path -LiteralPath $m.Groups[1].Value -PathType Leaf) -and
+  (Split-Path $m.Groups[1].Value) -ieq $state -and
+  (Split-Path $m.Groups[1].Value -Leaf) -match '^uninstall-[0-9a-f]{32}\.exe$' -and
+  $m.Groups[2].Value -ceq '--cli uninstall --app-id traypad --silent') 'Unexpected registered uninstaller location or application ID.'
+ $u=Get-Item -LiteralPath $m.Groups[1].Value
+ Need (!($u.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Hash $u.FullName) -ceq $pin.setup) 'Registered uninstaller must be the exact candidate Setup image.'
+ Report @{phase='registered-uninstaller-verified';image=$u.Name;hash=(Hash $u.FullName);appId='traypad'}
  # Execute the normal registered command, without a hidden window option or
  # APPWRAP_HEADLESS. The observer, not our launcher flags, proves visibility.
  $p=Start-Process -FilePath $m.Groups[1].Value -ArgumentList $m.Groups[2].Value -PassThru
@@ -95,9 +102,9 @@ try{
  $fixtures=@{
   'notes.txt'=("# Synthetic note "+[char]0x00e9+[char]10+"**literal Markdown source**"+[char]10)
   'zoom.txt'='28'
-  'window.txt'=("traypad-window-v1"+[char]10+"154 132 716 455")
+  'window.txt'=("traypad-window-v1 154 132 716 455"+[char]10)
   'note-2.txt'='Synthetic closed note'
-  'tabs.txt'=("traypad-tabs-v2"+[char]10+"0 1 1"+[char]10+"0 1"+[char]10)
+  'tabs.txt'=("traypad-tabs-v2"+[char]10+"0 1 1"+[char]10+"0 1 "+[char]10)
   'topmost.txt'=("traypad-topmost-v1 off"+[char]10)
   'format-1.txt'=("traypad-format-v1 md"+[char]10)
   'format-2.txt'=("traypad-format-v1 txt"+[char]10)
@@ -124,12 +131,18 @@ try{
  Report @{phase='clean-install-remove';profileHashesPreserved=$true;startupOptIn=$true}
  # Predecessor intentionally runs outside the new-runtime observation window.
  # It is the version the user reported as flashing, and is not a claimed fix.
- $line='--cli install "'+$old+'" --scope user --silent --no-launch --trusted-key '+$pin.key+' --json'
+ $line='--cli install "'+$old+'" --scope user --silent --no-launch --trusted-key '+$pin.key+' --shortcut "TrayPad Desktop=off" --shortcut "Start TrayPad at login=on" --json'
  $psi=[Diagnostics.ProcessStartInfo]::new($old,$line)
  $psi.UseShellExecute=$false;$psi.CreateNoWindow=$true;$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
  $p=[Diagnostics.Process]::Start($psi);$so=$p.StandardOutput.ReadToEndAsync();$se=$p.StandardError.ReadToEndAsync()
  Need ($p.WaitForExit(90000) -and $p.ExitCode -eq 0) 'Exact predecessor installation failed.'
- Need ((Hash $installed) -ceq $pin.previous_exe -and @(Entry).Count -eq 1 -and !(Test-Path $login)) 'Predecessor identity/default mismatch.'
+ Need ((Hash $installed) -ceq $pin.previous_exe -and @(Entry).Count -eq 1 -and (Test-Path $login) -and
+  !(Test-Path $desktop) -and (Test-Path $start)) 'Predecessor identity or explicit shortcut choices mismatch.'
+ $oldShortcut=(New-Object -ComObject WScript.Shell).CreateShortcut($login)
+ Need ($oldShortcut.TargetPath -ieq $installed -and $oldShortcut.Arguments -ceq '--tray') 'Predecessor startup shortcut mismatch.'
+ $oldProcess=Start-Process -FilePath $installed -PassThru
+ WaitUntil 25 {$oldProcess.Refresh();!$oldProcess.HasExited -and $oldProcess.MainWindowHandle -ne [IntPtr]::Zero} 'Exact predecessor did not open an actual note window.'
+ Need ($oldProcess.Path -ieq $installed -and (Hash $oldProcess.Path) -ceq $pin.previous_exe -and @(Get-Process TrayPad -ErrorAction SilentlyContinue).Count -eq 1) 'Unexpected predecessor process.'
  Preserved
  # Allow any old-runtime transient helper to finish before starting the monitored upgrade.
  Start-Sleep -Seconds 3
@@ -138,10 +151,17 @@ try{
  & "$scratch\Test-SetupWizard.ps1" -Upgrade
  OpenPort
  $current=@(Entry)
- Need ((Hash $installed) -ceq $pin.exe -and $current.Count -eq 1 -and $current[0].DisplayVersion -eq '1.4.1' -and !(Test-Path $login)) 'Upgrade identity, package version, or startup selection changed unexpectedly.'
- Need (!@(Get-Process TrayPad -ErrorAction SilentlyContinue).Count) 'The closed predecessor was unexpectedly relaunched.'
+ Need ((Hash $installed) -ceq $pin.exe -and $current.Count -eq 1 -and $current[0].DisplayVersion -eq '1.4.1' -and
+  (Test-Path $login) -and !(Test-Path $desktop) -and (Test-Path $start)) 'Upgrade identity, version or explicit shortcut choices changed unexpectedly.'
+ $newShortcut=(New-Object -ComObject WScript.Shell).CreateShortcut($login)
+ Need ($newShortcut.TargetPath -ieq $installed -and $newShortcut.Arguments -ceq '--tray') 'Updated startup shortcut mismatch.'
+ Need ($oldProcess.WaitForExit(15000)) 'The installed predecessor did not shut down.'
+ WaitUntil 25 {$p=@(Get-Process TrayPad -ErrorAction SilentlyContinue);$p.Count -eq 1 -and $p[0].MainWindowHandle -ne [IntPtr]::Zero} 'Exactly one restored TrayPad window was not observed.'
+ $restored=@(Get-Process TrayPad -ErrorAction SilentlyContinue)
+ Need ($restored.Count -eq 1 -and $restored[0].Id -ne $oldProcess.Id -and $restored[0].Path -ieq $installed -and (Hash $restored[0].Path) -ceq $pin.exe) 'Restored process did not match the exact new executable.'
+ Need ($restored[0].CloseMainWindow() -and $restored[0].WaitForExit(15000)) 'Restored app did not exit normally.'
  Preserved
- Report @{phase='ordinary-ui-upgrade';from='1.4.0';to='1.4.1';profileHashesPreserved=$true;oneEntry=$true;startupDefaultOff=$true;remainedClosed=$true}
+ Report @{phase='ordinary-ui-running-upgrade';from='1.4.0';to='1.4.1';profileHashesPreserved=$true;oneEntry=$true;desktopExplicitOff=$true;startupExplicitOn=$true;oldProcessExited=$true;exactSingleNewProcessRestored=$true}
  if($SettingsRemoval){
   Start-Process 'ms-settings:appsfeatures'
   Report @{phase='settings-removal-ready';note='Use native Windows Installed Apps UI to remove TrayPad; observer still active.'}

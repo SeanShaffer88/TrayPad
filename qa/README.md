@@ -44,7 +44,7 @@ Require the complete COM1 receipt, including calibrated visible and hidden
 controls; zero new visible windows and zero nonbaseline show signals; actual
 clean installer Exit and all wizard pages, opt-in startup shortcut and default
 off; exact installed native taskbar test; registered removal; ordinary graphical
-same-identity upgrade of a closed predecessor; and native Windows Installed Apps
+same-identity upgrade of a running predecessor, one verified replacement process and persisted explicit desktop-off/startup-on choices; and native Windows Installed Apps
 removal when the runner reports settings-removal-ready. Complete that final
 removal in the isolated guest via the real Settings interface. The eight
 synthetic profile files must survive byte-for-byte. Keep the old runtime's

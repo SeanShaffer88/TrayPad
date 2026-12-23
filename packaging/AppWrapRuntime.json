@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
-  "appwrap_version": "1.16.2",
-  "source_revision": "3d6bb637aa0efbb21f812a0d49df7a06fbbfeb15",
-  "stage_run_url": "https://github.com/SeanShaffer88/AppWrap/actions/runs/51256693403",
-  "artifact_id": 17630169085,
-  "runtime_sha256": "d354f689e6f15d48ad63bf8552d2cfe15bbb0a4fbe9ffd61412432819fb9ee97",
-  "runtime_bytes": 12870656,
-  "stage_archive_sha256": "a35ec2f1b49ea4406354a0d4c3a1c7b4f07a91197f586a6bece94d2d52ee973f",
-  "stage_receipt_sha256": "bc8a50a2b6f8f6f2da0e51b1fb19f6b9e4c9075a2fc65feb2430e91795f1a53d",
-  "release_tag": "v1.16.2",
-  "public_msi_url": "https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.2/AppWrap-v1.16.2-x64-Setup.msi",
-  "public_msi_sha256": "9d510ac4cf4e694ee4b3f889825904f4f1903bbea40d70c8144dc91ebe716e84"
+  "appwrap_version": "1.16.3",
+  "source_revision": "1a829b4521e4b9b339dc95b167ed3cc642e5dfa1",
+  "stage_run_url": "https://github.com/SeanShaffer88/AppWrap/actions/runs/51266871196",
+  "artifact_id": 17635691941,
+  "runtime_sha256": "634a31e17249079c3ee61fc71246bff4140d78b9f142e90f5b9cf0b90101012a",
+  "runtime_bytes": 12874752,
+  "stage_archive_sha256": "6d17d0405b564e48e4a193988f76d7d185edb2f5b4dfede125cc25155ed23480",
+  "stage_receipt_sha256": "b206d59bf2d7aea5a7408a6d963cd3c7a05156ae714d25bf50528630ae3a7bc5",
+  "release_tag": "v1.16.3",
+  "public_msi_url": "https://github.com/SeanShaffer88/AppWrap/releases/download/v1.16.3/AppWrap-v1.16.3-x64-Setup.msi",
+  "public_msi_sha256": "583007748e303779397b5aa93ffe73912ab6ad2237e1bfdbaba39b2f43667764"
 }
