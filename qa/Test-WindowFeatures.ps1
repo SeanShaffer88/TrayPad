@@ -47,6 +47,21 @@ public static class TrayPadFeaturesNative {
  [DllImport("user32",EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr h,int index);
  [DllImport("user32")] static extern bool GetWindowRect(IntPtr h,out Rect r);
  [DllImport("user32")] public static extern uint GetDpiForWindow(IntPtr h);
+ [DllImport("user32")] public static extern uint GetDoubleClickTime();
+ [DllImport("user32")] static extern bool GetClientRect(IntPtr h,out Rect r);
+ [DllImport("user32")] static extern bool ClientToScreen(IntPtr h,ref NativePoint p);
+ [DllImport("user32")] static extern IntPtr WindowFromPoint(NativePoint p);
+ [DllImport("user32",CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,UIntPtr len,System.Text.StringBuilder text,uint flags,uint timeout,out UIntPtr result);
+ public static string Text(IntPtr h){var text=new System.Text.StringBuilder(32);UIntPtr result;if(SendMessageTimeout(h,0x000D,new UIntPtr(32),text,0x0002,1000,out result)==IntPtr.Zero)throw new Exception("RGB read timed out");return text.ToString();}
+ public static int[] WheelPoint(IntPtr h){
+  Rect r;if(!GetClientRect(h,out r))throw new Exception("No wheel client");
+  int dpi=(int)GetDpiForWindow(h);
+  Func<int,int> d=n=>Math.Max(1,Math.Min((n*dpi+95)/96,Math.Min(n*r.r/240,n*r.b/286)));
+  NativePoint p=new NativePoint{x=d(100),y=d(100)+d(48)};
+  if(!ClientToScreen(h,ref p)||WindowFromPoint(p)!=h)throw new Exception("Wheel point is not owned by picker");
+  return new int[]{p.x,p.y};
+ }
+
  [DllImport("user32")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
  [DllImport("user32")] static extern IntPtr MonitorFromWindow(IntPtr h,uint flags);
  [StructLayout(LayoutKind.Sequential)] struct MonitorInfo {public uint size;public Rect monitor,work;public uint flags;}
@@ -211,14 +226,25 @@ public static class TrayPadFeaturesNative {
  function ClickButton($h,$id){$r=[TrayPadFeaturesNative]::Bounds([TrayPadFeaturesNative]::GetDlgItem($h,$id));[TrayPadFeaturesNative]::Click([int](($r.l+$r.r)/2),[int](($r.t+$r.b)/2))}
  function AccentPixel($h){$r=[TrayPadFeaturesNative]::Bounds($h);[TrayPadFeaturesNative]::Pixel($r.l+45,$r.t+4)}
  function SelectWheel($picker){
-  # Click inside a saturated region using the actual client origin and exact layout DPI.
-  $r=[TrayPadFeaturesNative]::Bounds($picker);$e=[TrayPadFeaturesNative]::Bounds([TrayPadFeaturesNative]::GetDlgItem($picker,3))
-  $x=$e.l+[int][Math]::Ceiling(84*$dpi/96);$y=$e.t-[int][Math]::Ceiling(64*$dpi/96)
-  [TrayPadFeaturesNative]::Click($x,$y)
+  $null=WaitFor {[TrayPadFeaturesNative]::GetForegroundWindow() -eq $picker} 'Picker did not own foreground.'
+  Start-Sleep -Milliseconds 350
+  $point=[TrayPadFeaturesNative]::WheelPoint($picker)
+  $hex=[TrayPadFeaturesNative]::GetDlgItem($picker,3)
+  $old=[TrayPadFeaturesNative]::Text($hex)
+  [TrayPadFeaturesNative]::SetCursorPos($point[0],$point[1])|Out-Null
+  Start-Sleep -Milliseconds 100
+  Need ($old -match '^#[0-9A-Fa-f]{6}$') 'Could not read actual RGB edit.'
+  [TrayPadFeaturesNative]::Click($point[0],$point[1])
+  Start-Sleep -Milliseconds 500
+  $after=[TrayPadFeaturesNative]::Text($hex)
+  Emit @{step='wheel_click_once';before=$old;after=$after;x=$point[0];y=$point[1]}
+  $null=WaitFor { [TrayPadFeaturesNative]::Text($hex) -ne $old } 'Actual wheel click did not update RGB text.'
+  Emit @{step='wheel_point';x=$point[0];y=$point[1];before=$old;after=[TrayPadFeaturesNative]::Text($hex)}
  }
  # Keyboard opens the same picker, Escape cancels without persisting.
  Foreground $h;[TrayPadFeaturesNative]::ChromeKey(0x43)
- $keyWheel=WaitFor {$w=[TrayPadFeaturesNative]::FindWindow('TrayPadAccentPicker','TrayPad accent');if([TrayPadFeaturesNative]::Owns($w,[uint32]$p.Id)){$w}} 'Keyboard picker failed.'
+ $keyWheel=WaitFor {$w=[TrayPadFeaturesNative]::FindWindow('TrayPadAccentPicker','TrayPad accent');if([TrayPadFeaturesNative]::Owns($w,[uint32]$p.Id) -and [TrayPadFeaturesNative]::IsWindowVisible($w)){$w}} 'Keyboard picker failed.'
+ $null=WaitFor {[TrayPadFeaturesNative]::GetForegroundWindow() -eq $keyWheel} 'Keyboard picker did not own foreground.'
  [TrayPadFeaturesNative]::Key(27)
  $null=WaitFor {![TrayPadFeaturesNative]::IsWindowVisible($keyWheel)} 'Keyboard-opened picker did not close.'
  $accent=Join-Path $data 'accent.txt'
@@ -291,8 +317,10 @@ public static class TrayPadFeaturesNative {
  for($i=0;$i -lt 6;$i++){ $name=if($i -eq 0){'notes.txt'}else{"note-$($i+1).txt"};$file=Join-Path $legacy $name;[IO.File]::WriteAllText($file,"fixture note $i");$notes[$file]=(Get-FileHash $file).Hash }
  $p=OpenApp;$h=OwnedWindow $p
  foreach($id in @(4,3,2)){
+   Start-Sleep -Milliseconds ([TrayPadFeaturesNative]::GetDoubleClickTime()+100)
    Foreground $h;ClickButton $h 113
    $null=WaitFor {$t=(Get-Content (Join-Path $legacy 'tabs.txt') -Raw).Trim() -split '\s+';$t[0] -eq 'traypad-tabs-v3' -and [int]$t[1] -eq $id} "Undo did not restore $id."
+   Emit @{step="undo_restored";note_id=$id;double_click_ms=[TrayPadFeaturesNative]::GetDoubleClickTime()}
  }
  $metadata=Get-Content (Join-Path $legacy 'tabs.txt') -Raw
  ClickButton $h 113;Start-Sleep -Milliseconds 150
@@ -303,7 +331,27 @@ public static class TrayPadFeaturesNative {
  foreach($file in $notes.Keys){Need ((Get-FileHash $file).Hash -eq $notes[$file]) 'Legacy note changed.'}
  CloseApp $p $h
  Emit @{step='undo_three_legacy';lifo=$true;archived_bytes_preserved=$true;restart=$true}
- Emit @{pass=$true;exe_sha256=$Sha256;build=$win.CurrentBuildNumber;native_pointer_roll_restore=$true;anchored_resize=$true;rolled_no_drag_hide_show_exit_relaunch=$true;accent_preview_cancel_apply_restart=$true;undo_three_legacy_restart=$true;topmost_hide_show=$true;closed_note_format_follows_id=$true;native_pointer_tab_toggle=$true;editable_markdown_keypress_saved=$true;source_preserved=$true;restart_persistence=$true;topmost_menu_check_accessible=($menuCheck1 -and $menuCheck2);physical_mouse=$false}
+ # A separate v2 profile proves a rapid native double-click produces
+ # exactly two Undo actions (not one and not three), then rapid Add too.
+ $appdata=Join-Path $trial 'rapid-appdata';$rapid=(New-Item -ItemType Directory -Path (Join-Path $appdata 'TrayPad')).FullName
+ [IO.File]::WriteAllText((Join-Path $rapid 'tabs.txt'),"traypad-tabs-v2 5 1 5 5 0 1 2 3 4")
+ for($i=0;$i -lt 6;$i++){ $name=if($i -eq 0){'notes.txt'}else{"note-$($i+1).txt"};[IO.File]::WriteAllText((Join-Path $rapid $name),"fixture note $i") }
+ $p=OpenApp;$h=OwnedWindow $p;Foreground $h
+ $button=[TrayPadFeaturesNative]::GetDlgItem($h,113);$r=[TrayPadFeaturesNative]::Bounds($button)
+ [TrayPadFeaturesNative]::DoubleClick([int](($r.l+$r.r)/2),[int](($r.t+$r.b)/2))
+ Start-Sleep -Milliseconds 350
+ $t=(Get-Content (Join-Path $rapid 'tabs.txt') -Raw).Trim() -split '\s+'
+ Need ($t[0] -ceq 'traypad-tabs-v3' -and [int]$t[1] -eq 3 -and [int]$t[2] -eq 3) 'Rapid Undo must restore exactly two tabs.'
+ Start-Sleep -Milliseconds ([TrayPadFeaturesNative]::GetDoubleClickTime()+100)
+ Foreground $h
+ $button=[TrayPadFeaturesNative]::GetDlgItem($h,112);$r=[TrayPadFeaturesNative]::Bounds($button)
+ [TrayPadFeaturesNative]::DoubleClick([int](($r.l+$r.r)/2),[int](($r.t+$r.b)/2))
+ Start-Sleep -Milliseconds 350
+ $t=(Get-Content (Join-Path $rapid 'tabs.txt') -Raw).Trim() -split '\s+'
+ Need ($t[0] -ceq 'traypad-tabs-v3' -and [int]$t[1] -eq 7 -and [int]$t[2] -eq 5) 'Rapid Add must create exactly two tabs.'
+ CloseApp $p $h
+ Emit @{step='rapid_double_click_buttons';undo_exactly_two=$true;add_exactly_two=$true}
+ Emit @{pass=$true;exe_sha256=$Sha256;build=$win.CurrentBuildNumber;native_pointer_roll_restore=$true;anchored_resize=$true;rolled_no_drag_hide_show_exit_relaunch=$true;accent_preview_cancel_apply_restart=$true;undo_three_legacy_restart=$true;rapid_add_undo=$true;topmost_hide_show=$true;closed_note_format_follows_id=$true;native_pointer_tab_toggle=$true;editable_markdown_keypress_saved=$true;source_preserved=$true;restart_persistence=$true;topmost_menu_check_accessible=($menuCheck1 -and $menuCheck2);physical_mouse=$false}
 } catch {Emit @{pass=$false;message=$_.Exception.Message;line=$_.InvocationInfo.ScriptLineNumber};throw}
 finally {
  foreach($p in $children){if(!$p.HasExited){$p.Kill();$null=$p.WaitForExit(4000)}}

@@ -271,13 +271,32 @@ unsafe fn create_stored_pane(hwnd: HWND,text: String,markdown:bool,px:i32)->std:
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TabAction {
     Select(usize),
     Add,
     Close(usize),
     Undo,
     Format(usize),
+}
+
+// Owner-drawn Windows buttons send BN_DOUBLECLICKED instead of the
+// second BN_CLICKED for a rapid pair. Only Add and Undo are repeatable
+// button actions. Tabs deliberately keep their own double-click format.
+fn tab_button_action(code: usize, id: usize) -> Option<TabAction> {
+    const BN_CLICKED: usize = 0;
+    const BN_DOUBLECLICKED: usize = 5;
+    match (code, id) {
+        (BN_CLICKED | BN_DOUBLECLICKED, chrome::ADD_TAB) => Some(TabAction::Add),
+        (BN_CLICKED | BN_DOUBLECLICKED, chrome::UNDO_TAB) => Some(TabAction::Undo),
+        (BN_CLICKED, tab) if (chrome::FIRST_TAB..chrome::ADD_TAB).contains(&tab) =>
+            Some(TabAction::Select(tab - chrome::FIRST_TAB)),
+        (chrome::FORMAT_TAB, tab) if (chrome::FIRST_TAB..chrome::ADD_TAB).contains(&tab) =>
+            Some(TabAction::Format(tab - chrome::FIRST_TAB)),
+        (chrome::CLOSE_TAB, tab) if (chrome::FIRST_TAB..chrome::ADD_TAB).contains(&tab) =>
+            Some(TabAction::Close(tab - chrome::FIRST_TAB)),
+        _ => None,
+    }
 }
 
 unsafe fn destroy_pane(pane: Pane) {
@@ -870,20 +889,12 @@ unsafe extern "system" fn window_proc(
             if is_edit && code == EN_CHANGE {
                 SetTimer(hwnd, SAVE_TIMER, SAVE_DELAY_MS, null_mut());
                 update_scroll_cover(l as HWND);
-            } else if l != 0 && matches!(code, 0 | chrome::CLOSE_TAB | chrome::FORMAT_TAB) {
+            } else if l != 0 && matches!(code, 0 | 5 | chrome::CLOSE_TAB | chrome::FORMAT_TAB) {
                 let id = w & 0xFFFF;
                 if code==0 && id==chrome::HIDE_WINDOW && with_state(|s|s.bar.close==l as HWND).unwrap_or(false) {hide_editor(hwnd);return 0;}
                 if let Some(action) = with_state(|s| {
                     if !s.bar.owns(id, l as HWND, s.tabs.count()) { return None; }
-                    match (code, id) {
-                        (0, chrome::ADD_TAB) => Some(TabAction::Add),
-                        (0, chrome::UNDO_TAB) => Some(TabAction::Undo),
-                        (0, tab) => Some(TabAction::Select(tab - chrome::FIRST_TAB)),
-                        (chrome::FORMAT_TAB, tab) if (chrome::FIRST_TAB..chrome::ADD_TAB).contains(&tab) => Some(TabAction::Format(tab-chrome::FIRST_TAB)),
-                        (chrome::CLOSE_TAB, tab) if (chrome::FIRST_TAB..chrome::ADD_TAB).contains(&tab) =>
-                            Some(TabAction::Close(tab - chrome::FIRST_TAB)),
-                        _ => None,
-                    }
+                    tab_button_action(code,id)
                 }).flatten() {
                     run_tab_action(hwnd, action);
                 }
@@ -1142,6 +1153,21 @@ mod policy_tests {
             let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "locked fixture");
             assert_eq!(hide_destination(Err(denied), tray_ready).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
         }
+    }
+
+    #[test]
+    fn native_button_double_click_is_repeatable_only_for_add_and_undo() {
+        for code in [0,5] {
+            assert_eq!(tab_button_action(code,chrome::ADD_TAB),Some(TabAction::Add));
+            assert_eq!(tab_button_action(code,chrome::UNDO_TAB),Some(TabAction::Undo));
+        }
+        assert_eq!(tab_button_action(0,chrome::FIRST_TAB),Some(TabAction::Select(0)));
+        assert_eq!(tab_button_action(5,chrome::FIRST_TAB),None);
+        assert_eq!(tab_button_action(chrome::FORMAT_TAB,chrome::FIRST_TAB),Some(TabAction::Format(0)));
+        assert_eq!(tab_button_action(chrome::CLOSE_TAB,chrome::FIRST_TAB),Some(TabAction::Close(0)));
+        assert_eq!(tab_button_action(5,chrome::HIDE_WINDOW),None);
+        assert_eq!(tab_button_action(chrome::FORMAT_TAB,chrome::ADD_TAB),None);
+        assert_eq!(tab_button_action(chrome::CLOSE_TAB,chrome::UNDO_TAB),None);
     }
 
     #[test]
