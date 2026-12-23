@@ -3,7 +3,7 @@ schema_version = 1
 [package]
 id = "traypad"
 name = "TrayPad"
-version = "1.4.0"
+version = "1.4.1"
 publisher = "Sean Shaffer"
 description = "A bare AMOLED notepad for Windows."
 main_executable = "TrayPad.exe"

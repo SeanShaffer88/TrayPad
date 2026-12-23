@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "appwrap_version": "1.16.2",
+  "source_revision": "3d6bb637aa0efbb21f812a0d49df7a06fbbfeb15",
+  "stage_run_url": "https://github.com/SeanShaffer88/AppWrap/actions/runs/51256693403",
+  "artifact_id": 17630169085,
+  "runtime_sha256": "d354f689e6f15d48ad63bf8552d2cfe15bbb0a4fbe9ffd61412432819fb9ee97",
+  "runtime_bytes": 12870656,
+  "stage_archive_sha256": "a35ec2f1b49ea4406354a0d4c3a1c7b4f07a91197f586a6bece94d2d52ee973f",
+  "stage_receipt_sha256": "bc8a50a2b6f8f6f2da0e51b1fb19f6b9e4c9075a2fc65feb2430e91795f1a53d"
+}
