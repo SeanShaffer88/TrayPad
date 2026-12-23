@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1
+
+- Rebuild the Windows Setup with the pinned AppWrap 1.16.3 runtime to prevent
+  installer PowerShell and terminal windows from appearing during installation, and allow verified removal of the existing default folder spelling.
+- Leave application behavior, note storage and the existing per-user installation
+  identity unchanged. The original publisher pin remains in use.
+
 ## 1.4.0
 
 - Add a remembered Always On Top option to the tray menu.

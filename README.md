@@ -82,6 +82,14 @@ Setup offers **Start TrayPad at login** as an unchecked shortcut option.
 When enabled, it starts TrayPad in the notification area without showing
 the editor. Removing the installation preserves your note and settings.
 
+Maintainers: the Setup compiler/runtime is pinned by
+
+[packaging/AppWrapRuntime.json](packaging/AppWrapRuntime.json). Use the exact
+reviewed runtime with "packaging/Build-AppWrapSetup.ps1"; it refuses a different
+runtime, verifies the signed payload and compares the resulting executable
+prefix and build receipt before accepting the Setup. The standalone executable
+does not depend on AppWrap.
+
 ## Downloads and changes
 
 - [GitHub releases](https://github.com/SeanShaffer88/TrayPad/releases)
