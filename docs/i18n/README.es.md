@@ -8,6 +8,8 @@
 
 </div>
 
+![Ventana de TrayPad 1.5.0 con editor negro, franjas rojas y botones de pestaña](../traypad-1.5.0-screenshot.png)
+
 **Un bloc de notas en el área de notificación de Windows 11 x64.**
 
 Editor negro AMOLED, franjas de acento personalizables y pestañas sin etiquetas. TrayPad funciona localmente, sin telemetría ni necesidad de conexión a Internet.

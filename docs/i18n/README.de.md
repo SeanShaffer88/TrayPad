@@ -8,6 +8,8 @@
 
 </div>
 
+![TrayPad 1.5.0 mit schwarzem Editor, roten Leisten und Registerschaltflächen](../traypad-1.5.0-screenshot.png)
+
 **Ein Notizblock im Infobereich von Windows 11 x64.**
 
 Schwarzer AMOLED-Editor, farblich anpassbare Akzentleisten und Register ohne Beschriftung. TrayPad arbeitet lokal, ohne Telemetrie und ohne Internetverbindung.

@@ -8,6 +8,8 @@
 
 </div>
 
+![Okno TrayPad 1.5.0 z czarnym edytorem, czerwonymi paskami i przyciskami kart](../traypad-1.5.0-screenshot.png)
+
 **Notatnik w obszarze powiadomień Windows 11 x64.**
 
 Czarny edytor AMOLED, konfigurowalne paski akcentu i karty bez etykiet. TrayPad działa lokalnie, bez telemetrii i bez konieczności połączenia z Internetem.

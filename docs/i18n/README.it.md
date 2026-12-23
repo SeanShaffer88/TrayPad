@@ -8,6 +8,8 @@
 
 </div>
 
+![Finestra TrayPad 1.5.0 con editor nero, bordi rossi e pulsanti delle schede](../traypad-1.5.0-screenshot.png)
+
 **Un blocco note nell'area di notifica di Windows 11 x64.**
 
 Editor nero AMOLED, bordi di accento personalizzabili e schede senza etichette. TrayPad funziona in locale, senza telemetria né connessione Internet necessaria.

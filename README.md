@@ -64,10 +64,9 @@ documentation do not imply localized application UI.
 
 ## Screenshot
 
-![TrayPad's earlier black, title-bar-free editor on Windows](docs/traypad-screenshot.jpg)
+![TrayPad 1.5.0 black editor with red top and left resize strips, close button, three unlabeled tabs with active underline, and bottom undo and add-tab buttons](docs/traypad-1.5.0-screenshot.png)
 
-**Historical preview (1.4.1):** this is the original compact layout, not a 1.5.0 screenshot. In 1.5.0, the editor
-is anchored and the upper and left accent strips resize it.
+*Current TrayPad 1.5.0 window showing tabs, cropped from an owner-provided screenshot to remove surrounding desktop. The image contains no note content.*
 
 ## Use
 

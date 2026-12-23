@@ -8,6 +8,8 @@
 
 </div>
 
+![Fenêtre TrayPad 1.5.0 avec éditeur noir, bordures rouges et boutons d'onglet](../traypad-1.5.0-screenshot.png)
+
 **Un bloc-notes dans la zone de notification de Windows 11 x64.**
 
 Éditeur noir AMOLED, bordures personnalisables et onglets sans libellé. TrayPad fonctionne localement, sans télémétrie ni connexion Internet nécessaire.

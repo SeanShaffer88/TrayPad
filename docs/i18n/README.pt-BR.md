@@ -8,6 +8,8 @@
 
 </div>
 
+![Janela TrayPad 1.5.0 com editor preto, faixas vermelhas e botões de aba](../traypad-1.5.0-screenshot.png)
+
 **Um bloco de notas na área de notificação do Windows 11 x64.**
 
 Editor preto AMOLED, faixas de destaque personalizáveis e abas sem rótulo. TrayPad funciona localmente, sem telemetria ou necessidade de conexão com a Internet.
