@@ -8,6 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[cfg(test)]
 #[path = "window_layout/docking.rs"]
 mod docking;
+#[cfg(test)]
+#[path = "window_layout/docking_storage.rs"]
+mod docking_storage;
 
 const FILE: &str = "window.txt";
 const LEGACY: &str = "traypad-window-v1";
