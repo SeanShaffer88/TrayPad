@@ -1,4 +1,4 @@
-﻿# Guest-only UI qualification for anchored TrayPad and editable Markdown changes.
+# Guest-only UI qualification for anchored TrayPad and editable Markdown changes.
 # The test creates a synthetic APPDATA root and sends actual mouse/key events in an
 # interactive offline Windows 11 VirtualBox guest. Never run against a live note.
 param(
@@ -41,6 +41,9 @@ public static class TrayPadFeaturesNative {
  [DllImport("user32",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent,IntPtr child,string cls,string title);
  [DllImport("user32")] public static extern IntPtr GetDlgItem(IntPtr h,int id);
  [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32")] public static extern bool IsIconic(IntPtr h);
+ [DllImport("user32")] public static extern bool ShowWindow(IntPtr h,int command);
+ [DllImport("user32")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,uint flags);
  [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
  [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32")] public static extern bool SetForegroundWindow(IntPtr h);
@@ -310,6 +313,105 @@ public static class TrayPadFeaturesNative {
  Need (![TrayPadFeaturesNative]::Topmost($h)) 'Disabled topmost did not persist.'
  Need ([TrayPadFeaturesNative]::IsWindowVisible([TrayPadFeaturesNative]::FindWindowEx($h,[IntPtr]::Zero,'EDIT',$null))) 'Plain mode did not survive restart.'
  CloseApp $p $h
+ # Docking interaction uses the actual native popup, not a direct command ID.
+ function FindOwnedItem($p,[string]$name){
+  $candidate=[IntPtr]::Zero
+  do {
+   $candidate=[TrayPadFeaturesNative]::FindWindowEx([IntPtr]::Zero,$candidate,'#32768',$null)
+   if([TrayPadFeaturesNative]::Owns($candidate,[uint32]$p.Id)){
+    $item=[TrayPadFeaturesNative]::FindMenuItem($candidate,$name)
+    if($null -ne $item){return ,$item}
+   }
+  }while($candidate -ne [IntPtr]::Zero)
+ }
+ function DockMenu($p,$h,[string]$name){
+  Need ([TrayPadFeaturesNative]::Owns($h,[uint32]$p.Id)) 'Dock menu target is not owned.'
+  $w=[TrayPadFeaturesNative]::Work($h)
+  [TrayPadFeaturesNative]::SetCursorPos([int](($w.l+$w.r)/2),[int](($w.t+$w.b)/2))|Out-Null
+  Need ([TrayPadFeaturesNative]::PostMessage($h,0x8001,[UIntPtr]::new(1),[IntPtr]::new(0x205))) 'Cannot open dock menu.'
+  if($name -ne 'Undock'){
+   $parent=WaitFor { FindOwnedItem $p 'Dock' } 'Dock submenu not accessible.'
+   [TrayPadFeaturesNative]::SetCursorPos($parent[0],$parent[1])|Out-Null
+  }
+  $item=WaitFor { FindOwnedItem $p $name } "Dock menu item $name not accessible."
+  [TrayPadFeaturesNative]::Click($item[0],$item[1])
+  return [bool]($item[2] -band 0x10)
+ }
+ function ModeGeometry($h,[string]$mode){
+  $r=[TrayPadFeaturesNative]::Bounds($h);$w=[TrayPadFeaturesNative]::Work($h)
+  $x=switch($mode){'Left'{$w.l};'Center'{$w.l+[Math]::Floor(($w.r-$w.l-($r.r-$r.l))/2)};'Right'{$w.r-($r.r-$r.l)}}
+  ($r.l -eq $x -and $r.b -eq $w.b)
+ }
+ function IsMode($file,[string]$mode){
+  (Test-Path -LiteralPath $file) -and ((Get-Content -LiteralPath $file -Raw) -match "^traypad-docking-v1 $mode ")
+ }
+ function SameRect($a,$b){$a.l -eq $b.l -and $a.t -eq $b.t -and $a.r -eq $b.r -and $a.b -eq $b.b}
+ $p=OpenApp;$h=OwnedWindow $p;Foreground $h
+ $dockFile=Join-Path $data 'docking.txt'
+ Need (!(Test-Path -LiteralPath $dockFile)) 'Default right profile unexpectedly created companion.'
+ Need (ModeGeometry $h 'Right') 'Legacy profile is not right-docked.'
+ Need (!(DockMenu $p $h 'Left')) 'Inactive Left alignment was checked.'
+ $null=WaitFor {(ModeGeometry $h 'Left') -and (IsMode $dockFile 'left')} 'Left dock failed.'
+ Need (DockMenu $p $h 'Left') 'Active Left alignment was not checked.'
+ Foreground $h
+ $left=[TrayPadFeaturesNative]::Bounds($h);$work=[TrayPadFeaturesNative]::Work($h)
+ $step=if($left.r+32 -le $work.r){32}else{-32}
+ [TrayPadFeaturesNative]::Drag($left.r-[int][Math]::Ceiling(4*$dpi/96),$left.t+[int][Math]::Ceiling(48*$dpi/96),$step,0)
+ $null=WaitFor {$r=[TrayPadFeaturesNative]::Bounds($h);$r.r-$left.r -eq $step -and (ModeGeometry $h 'Left')} 'Left right-strip resize failed.'
+ Need (!(DockMenu $p $h 'Center')) 'Inactive Center alignment was checked.'
+ $null=WaitFor {(ModeGeometry $h 'Center') -and (IsMode $dockFile 'center')} 'Center dock failed.'
+ Need (DockMenu $p $h 'Center') 'Active Center alignment was not checked.'
+ Foreground $h
+ $center=[TrayPadFeaturesNative]::Bounds($h)
+ $step=if($center.r+32 -le $work.r -and $center.l-32 -ge $work.l){32}else{-32}
+ [TrayPadFeaturesNative]::Drag($center.r-[int][Math]::Ceiling(4*$dpi/96),$center.t+[int][Math]::Ceiling(48*$dpi/96),$step,0)
+ $null=WaitFor {$r=[TrayPadFeaturesNative]::Bounds($h);($r.r-$r.l)-($center.r-$center.l) -eq 2*$step -and (ModeGeometry $h 'Center')} 'Center symmetric resize failed.'
+ Need (!(DockMenu $p $h 'Right')) 'Inactive Right alignment was checked.'
+ $null=WaitFor {(ModeGeometry $h 'Right') -and (IsMode $dockFile 'right')} 'Right dock failed.'
+ $before=[TrayPadFeaturesNative]::Bounds($h)
+ Need ([TrayPadFeaturesNative]::SetWindowPos($h,[IntPtr]::Zero,$before.l-12,$before.t-12,0,0,0x15)) 'External move request failed.'
+ $null=WaitFor {SameRect $before ([TrayPadFeaturesNative]::Bounds($h))} 'Docked external move was not refused.'
+ $null=DockMenu $p $h 'Undock'
+ $null=WaitFor {(IsMode $dockFile 'floating')} 'Undock was not persisted.'
+ Need (SameRect $before ([TrayPadFeaturesNative]::Bounds($h))) 'Undock jumped or resized.'
+ Need ($before.l-$work.l -ge 24 -and $before.t-$work.t -ge 24) 'Guest work area too small for floating drag fixture.'
+ Foreground $h
+ [TrayPadFeaturesNative]::Drag($before.l+60,$before.t+[int][Math]::Ceiling(9*$dpi/96),-24,-24)
+ $null=WaitFor {$r=[TrayPadFeaturesNative]::Bounds($h);$r.l -eq $before.l-24 -and $r.t -eq $before.t-24 -and ($r.r-$r.l) -eq ($before.r-$before.l) -and ($r.b-$r.t) -eq ($before.b-$before.t)} 'Floating top strip did not move.'
+ $floating=[TrayPadFeaturesNative]::Bounds($h)
+ [TrayPadFeaturesNative]::Drag([int](($floating.l+$floating.r)/2),$floating.b-[int][Math]::Ceiling(4*$dpi/96),0,-16)
+ $null=WaitFor {$r=[TrayPadFeaturesNative]::Bounds($h);$r.t -eq $floating.t -and $r.b -eq $floating.b-16} 'Floating bottom strip resize failed.'
+ $floating=[TrayPadFeaturesNative]::Bounds($h)
+ Need ([TrayPadFeaturesNative]::SetWindowPos($h,[IntPtr]::Zero,$floating.l+8,$floating.t+8,0,0,0x15)) 'External floating move request failed.'
+ $null=WaitFor {$r=[TrayPadFeaturesNative]::Bounds($h);$r.l -eq $floating.l+8 -and $r.t -eq $floating.t+8} 'Floating external move was refused.'
+ $floating=[TrayPadFeaturesNative]::Bounds($h)
+ RedClick $h$h
+ $null=WaitFor {$r=[TrayPadFeaturesNative]::Bounds($h);$r.b-$r.t -le [Math]::Ceiling(24*$dpi/96)} 'Floating roll failed.'
+ $rolled=[TrayPadFeaturesNative]::Bounds($h)
+ Start-Sleep -Milliseconds ([TrayPadFeaturesNative]::GetDoubleClickTime()+100)
+ [TrayPadFeaturesNative]::Drag($rolled.l+60,$rolled.t+[int][Math]::Ceiling(9*$dpi/96),-8,-8)
+ $null=WaitFor {$r=[TrayPadFeaturesNative]::Bounds($h);$r.l -eq $rolled.l-8 -and $r.t -eq $rolled.t-8} 'Rolled floating drag failed.'
+ CloseApp $p $h
+ $p=OpenApp;$h=OwnedWindow $p
+ $restored=[TrayPadFeaturesNative]::Bounds($h)
+ Need (($restored.r-$restored.l) -eq ($floating.r-$floating.l) -and ($restored.b-$restored.t) -eq ($floating.b-$floating.t)) 'Floating rolled restart lost expanded geometry.'
+ Need ((Get-FileHash $note).Hash -eq $editedHash) 'Docking changed note bytes.'
+ [TrayPadFeaturesNative]::ShowWindow($h,6)|Out-Null
+ $null=WaitFor {[TrayPadFeaturesNative]::IsIconic($h)} 'Unable to create minimized fixture.'
+ $null=DockMenu $p $h 'Left'
+ Need ([TrayPadFeaturesNative]::IsIconic($h)) 'Selecting dock unexpectedly restored minimized window.'
+ [TrayPadFeaturesNative]::ShowWindow($h,9)|Out-Null
+ $null=WaitFor {(ModeGeometry $h 'Left') -and (IsMode $dockFile 'left')} 'Minimized dock choice was not applied on restore.'
+ Need ([TrayPadFeaturesNative]::PostMessage($h,0x8001,[UIntPtr]::new(1),[IntPtr]::new(0x202))) 'Cannot hide through tray event.'
+ $null=WaitFor {![TrayPadFeaturesNative]::IsWindowVisible($h)} 'Editor did not hide.'
+ $null=DockMenu $p $h 'Center'
+ $null=WaitFor {(ModeGeometry $h 'Center') -and (IsMode $dockFile 'center')} 'Hidden dock choice failed.'
+ Need (![TrayPadFeaturesNative]::IsWindowVisible($h)) 'Selecting dock unexpectedly showed a hidden editor.'
+ Need ([TrayPadFeaturesNative]::PostMessage($h,0x8001,[UIntPtr]::new(1),[IntPtr]::new(0x202))) 'Cannot restore through tray event.'
+ $null=WaitFor {[TrayPadFeaturesNative]::IsWindowVisible($h)} 'Editor did not restore.'
+ Need (ModeGeometry $h 'Center') 'Hidden mode did not survive restoration.'
+ Emit @{step='docking';left=$true;center=$true;right=$true;floating_move=$true;no_jump=$true;bottom_resize=$true;rolled_move_restart=$true;native_popup_checks=$true;external_move=$true;minimized_pending=$true;hidden_mode=$true}
+ CloseApp $p $h
  # Separate synthetic v2 profile with five closed notes; undo must restore 4,3,2 only.
  $appdata=Join-Path $trial 'legacy-appdata';$legacy=(New-Item -ItemType Directory -Path (Join-Path $appdata 'TrayPad')).FullName
  [IO.File]::WriteAllText((Join-Path $legacy 'tabs.txt'),"traypad-tabs-v2 5 1 5 5 0 1 2 3 4")
@@ -351,7 +453,7 @@ public static class TrayPadFeaturesNative {
  Need ($t[0] -ceq 'traypad-tabs-v3' -and [int]$t[1] -eq 7 -and [int]$t[2] -eq 5) 'Rapid Add must create exactly two tabs.'
  CloseApp $p $h
  Emit @{step='rapid_double_click_buttons';undo_exactly_two=$true;add_exactly_two=$true}
- Emit @{pass=$true;exe_sha256=$Sha256;build=$win.CurrentBuildNumber;native_pointer_roll_restore=$true;anchored_resize=$true;rolled_no_drag_hide_show_exit_relaunch=$true;accent_preview_cancel_apply_restart=$true;undo_three_legacy_restart=$true;rapid_add_undo=$true;topmost_hide_show=$true;closed_note_format_follows_id=$true;native_pointer_tab_toggle=$true;editable_markdown_keypress_saved=$true;source_preserved=$true;restart_persistence=$true;topmost_menu_check_accessible=($menuCheck1 -and $menuCheck2);physical_mouse=$false}
+ Emit @{pass=$true;exe_sha256=$Sha256;build=$win.CurrentBuildNumber;native_pointer_roll_restore=$true;anchored_resize=$true;docking_modes=$true;rolled_no_drag_hide_show_exit_relaunch=$true;accent_preview_cancel_apply_restart=$true;undo_three_legacy_restart=$true;rapid_add_undo=$true;topmost_hide_show=$true;closed_note_format_follows_id=$true;native_pointer_tab_toggle=$true;editable_markdown_keypress_saved=$true;source_preserved=$true;restart_persistence=$true;topmost_menu_check_accessible=($menuCheck1 -and $menuCheck2);physical_mouse=$false}
 } catch {Emit @{pass=$false;message=$_.Exception.Message;line=$_.InvocationInfo.ScriptLineNumber};throw}
 finally {
  foreach($p in $children){if(!$p.HasExited){$p.Kill();$null=$p.WaitForExit(4000)}}

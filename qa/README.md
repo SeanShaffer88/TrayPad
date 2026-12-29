@@ -64,6 +64,20 @@ Use Test-WindowFeatures.ps1 for the exact standalone ZIP after extraction and
 relocation; this independently tests the note editor's source preservation and
 window/tab native behavior rather than inferring it from installer success.
 
+## Docking candidate (1.6.0)
+
+Test-WindowFeatures now includes actual native popup selection and inspection,
+Left and Center side-strip sizing, default Right, exact no-jump Undock,
+top-strip drag, bottom-strip resizing, floating external movement, folded
+floating drag/restart, hidden mode selection and minimized selection applied
+on restore. The existing anchored and note/format tests still run first. The
+guest desktop must have enough usable area for the specified pointer deltas;
+do not waive minimum geometry assertions if it does not.
+
+The script uses synthetic profiles and the existing offline guest guard.
+Run against the exact staged executable at every supported display scale.
+Separate real multi-monitor mixed-DPI qualification is still required.
+These are authored assertions, not verified results.
 ## Anchored editor candidate
 
 The existing guest-only Test-WindowFeatures and Test-TaskbarToggle scripts

@@ -1,6 +1,7 @@
 //! Explorer notification icon and single-instance activation.
 use std::{ffi::c_void, ptr::null_mut};
 use crate::win32::*;
+use crate::window_layout::docking::Mode;
 
 pub const CALLBACK: u32 = 0x8001;
 pub const SHOW: u32 = 0x8002;
@@ -62,8 +63,18 @@ pub unsafe fn remove(window: HWND) {
 }
 
 pub const TOGGLE_TOPMOST: u32 = 0x8003;
+pub const SELECT_DOCK: u32 = 0x8004;
+pub fn dock_choice(id: usize) -> Option<Mode> {
+    match id {
+        3 => Some(Mode::Floating),
+        4 => Some(Mode::Left),
+        5 => Some(Mode::Center),
+        6 => Some(Mode::Right),
+        _ => None,
+    }
+}
 
-pub unsafe fn event(window: HWND, id: WPARAM, event: LPARAM, topmost: bool, toggle: impl FnOnce()) {
+pub unsafe fn event(window: HWND, id: WPARAM, event: LPARAM, topmost: bool, mode: Mode, pending: Option<Mode>, toggle: impl FnOnce()) {
     if id != ICON_ID { return; }
     match event {
         WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT => toggle(),
@@ -74,7 +85,20 @@ pub unsafe fn event(window: HWND, id: WPARAM, event: LPARAM, topmost: bool, togg
             if menu.is_null() { return; }
             let pin = wide("Always On Top");
             let exit = wide("Exit TrayPad");
-            if AppendMenuW(menu, if topmost { 8 } else { 0 }, 2, pin.as_ptr()) != 0
+            let dock = CreatePopupMenu();
+            if dock.is_null() { DestroyMenu(menu); return; }
+            let mut dock_ok = true;
+            for (id, label, alignment) in [(4, "Left", Mode::Left), (5, "Center", Mode::Center), (6, "Right", Mode::Right)] {
+                dock_ok &= AppendMenuW(dock, if mode == alignment { 8 } else { 0 }, id, wide(label).as_ptr()) != 0;
+            }
+            let undock_ok=AppendMenuW(menu,if mode==Mode::Floating && pending.is_none() {1}else{0},3,wide("Undock").as_ptr())!=0;
+            let transferred = dock_ok && undock_ok && AppendMenuW(menu, 0x10, dock as usize, wide("Dock").as_ptr()) != 0;
+            if !transferred { DestroyMenu(dock); DestroyMenu(menu); return; }
+            let pending_ok=pending.is_none_or(|m| {
+                let text=match m {Mode::Left=>"Left (on restore)",Mode::Center=>"Center (on restore)",Mode::Right=>"Right (on restore)",Mode::Floating=>"Undock (on restore)"};
+                AppendMenuW(menu,1,0,wide(text).as_ptr())!=0
+            });
+            if pending_ok && AppendMenuW(menu, if topmost { 8 } else { 0 }, 2, pin.as_ptr()) != 0
                 && AppendMenuW(menu, 0x800, 0, null_mut()) != 0
                 && AppendMenuW(menu, 0, 1, exit.as_ptr()) != 0 {
                 SetForegroundWindow(window);
@@ -83,6 +107,7 @@ pub unsafe fn event(window: HWND, id: WPARAM, event: LPARAM, topmost: bool, togg
                 if chosen == 1 { PostMessageW(window, WM_CLOSE, 0, 0); }
                 else {
                     if chosen == 2 { PostMessageW(window, TOGGLE_TOPMOST, 0, 0); }
+                    else if dock_choice(chosen as usize).is_some() { PostMessageW(window, SELECT_DOCK, chosen as usize, 0); }
                     Shell_NotifyIconW(NIM_SETFOCUS, &mut data(window));
                 }
             }

@@ -1,5 +1,15 @@
 # Docking storage successor (source only)
 
+> Source successor: the 1.6.0 candidate now activates the placement and
+> persistence modules in Windows. The original storage-slice design below is
+> retained as a record of the tested parent. Native compilation and behavior
+> still require qualification on the exact successor. Minimized selections
+> are queued until normal-window restoration; the popup identifies a pending
+> selection and does not report it checked as active before placement succeeds.
+> The expanded floating position is retained in the companion, not inferred
+> from the legacy window file on restart.
+
+
 Issue #12 remains open. The existing right-anchored native application is
 unchanged. The new test-only storage adapter uses the foundation parser and
 encoder; it does not initialize or alter a user's live profile.

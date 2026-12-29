@@ -3,14 +3,11 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
-// The docking foundation is included only in source test targets for now.
-// Native window and tray integration must deliberately activate it later.
-#[cfg(test)]
+// Shared placement and persistence contracts.
 #[path = "window_layout/docking.rs"]
-mod docking;
-#[cfg(test)]
+pub mod docking;
 #[path = "window_layout/docking_storage.rs"]
-mod docking_storage;
+pub mod docking_storage;
 
 const FILE: &str = "window.txt";
 const LEGACY: &str = "traypad-window-v1";

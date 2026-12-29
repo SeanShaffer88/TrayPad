@@ -1,4 +1,4 @@
-//! Test-only companion persistence adapter. Does not activate native docking.
+//! Companion persistence adapter; caller owns the single instance and actual placement.
 //! One TrayPad writer owns this setting; noncooperating external editors can
 //! race the final existing-file generation check and rename.
 use super::docking::{self, Preference, Stored, FILE, MAX_SETTING_BYTES};
