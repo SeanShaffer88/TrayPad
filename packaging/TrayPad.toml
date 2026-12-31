@@ -58,6 +58,12 @@ location = "startup"
 arguments = "--tray"
 default_enabled = false
 
+# Signed same-location alias; requires independently qualified AppWrap runtime.
+[[install.shortcut_renames]]
+location = "desktop"
+previous_name = "TrayPad Desktop"
+name = "TrayPad"
+
 [[install.finish]]
 type = "run"
 target = "{app}/TrayPad.exe"
