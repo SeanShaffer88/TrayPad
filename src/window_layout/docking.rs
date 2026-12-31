@@ -366,6 +366,34 @@ pub fn move_floating(
     expanded.sane().then_some(FloatingPlacement { expanded, ..placement })
 }
 
+/// Keyboard commands request a size, not a particular drag edge. Keep the
+/// right and top edges when possible, using space on the other side if needed.
+pub fn resize_by_key(
+    initial: Bounds,
+    dw: i32,
+    dh: i32,
+    work: Bounds,
+    minimum: (i32, i32),
+) -> Option<Bounds> {
+    if !initial.sane() {
+        return None;
+    }
+    let (width, height) = fit_dimensions(
+        initial.width.saturating_add(dw),
+        initial.height.saturating_add(dh),
+        work,
+        minimum.0,
+        minimum.1,
+    )?;
+    let resized = Bounds {
+        x: (initial.x + initial.width - width).clamp(work.x, work.x + work.width - width),
+        y: initial.y.clamp(work.y, work.y + work.height - height),
+        width,
+        height,
+    };
+    resized.sane().then_some(resized)
+}
+
 /// Floating resize from a recovered same-monitor placement, retaining the
 /// opposite horizontal edge or the top edge. If the prior rectangle is
 /// outside the chosen work area, recover first and restart the drag.
@@ -577,6 +605,23 @@ mod tests {
         let min = resize_docked(Mode::Center, Action::ResizeCenteredLeft, center, i32::MAX, 0, WORK, MIN).unwrap();
         assert_eq!(min.width, MIN.0);
         assert_eq!(resize_docked(Mode::Right, Action::ResizeRight, right, 50, 0, WORK, MIN), None);
+    }
+
+    #[test]
+    fn keyboard_growth_after_undock_uses_available_space() {
+        for mode in [Mode::Left, Mode::Center, Mode::Right] {
+            let b = dock_bounds(mode, 601, 500, WORK, MIN).unwrap();
+            let taller = resize_by_key(b, 0, 24, WORK, MIN).unwrap();
+            assert_eq!(taller, bounds(b.x, b.y - 24, 601, 524));
+            let wider = resize_by_key(b, 24, 0, WORK, MIN).unwrap();
+            assert_eq!(wider, bounds((b.x - 24).max(WORK.x), b.y, 625, 500));
+        }
+        let b = bounds(-800, -200, 600, 400);
+        assert_eq!(resize_by_key(b, -16, 0, WORK, MIN), Some(bounds(-784, -200, 584, 400)));
+        assert_eq!(resize_by_key(b, 0, 16, WORK, MIN), Some(bounds(-800, -200, 600, 416)));
+        assert_eq!(resize_by_key(WORK, 32, 0, WORK, MIN), Some(WORK));
+        let tiny = bounds(-100, 0, 100, 100);
+        assert_eq!(resize_by_key(tiny, 0, -16, tiny, MIN), Some(tiny));
     }
 
     #[test]

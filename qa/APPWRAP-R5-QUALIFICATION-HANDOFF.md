@@ -1,5 +1,11 @@
 # TrayPad 1.6 exact alias qualification-only handoff
 
+**Historical inputs only for the floating keyboard resize successor.** The
+application source has changed since a70ae67. Its EXE, ZIP, projected manifest
+and exact AppWrap history exception do not qualify this successor. Keep the
+installer on hold pending new payload evidence and independent confirmation
+of the matching AppWrap plan. Do not broaden the exception.
+
 Source base 418d765ea40e5d23f76c26641a0bf49c4fe01c36; compiled standalone source remains a70ae67fe6aa5d6e0475327584db6b41df46bcdd (parent build/ZIP evidence only). This branch adds the signed alias declaration; it does not change the compiled application, Start Menu or startup definition.
 
 **Release and package generation HOLD.** The tracked AppWrapRuntime.json is deliberately still the old exact public 1.16.4 pin. It cannot understand shortcut_renames and must not be used with this new manifest. Do not edit the old runtime, use it to compile the new package, replace its pin with unverified bytes, or treat a local build as hosted-stage-only. Do not use the public packaging route before a matched, publicly released AppWrap runtime has qualified.

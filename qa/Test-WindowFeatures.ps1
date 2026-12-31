@@ -347,6 +347,7 @@ public static class TrayPadFeaturesNative {
  }
  function SameRect($a,$b){$a.l -eq $b.l -and $a.t -eq $b.t -and $a.r -eq $b.r -and $a.b -eq $b.b}
  $p=OpenApp;$h=OwnedWindow $p;Foreground $h
+ $dpi=[TrayPadFeaturesNative]::GetDpiForWindow($h)
  $dockFile=Join-Path $data 'docking.txt'
  Need (!(Test-Path -LiteralPath $dockFile)) 'Default right profile unexpectedly created companion.'
  Need (ModeGeometry $h 'Right') 'Legacy profile is not right-docked.'
@@ -374,6 +375,12 @@ public static class TrayPadFeaturesNative {
  $null=DockMenu $p $h 'Undock'
  $null=WaitFor {(IsMode $dockFile 'floating')} 'Undock was not persisted.'
  Need (SameRect $before ([TrayPadFeaturesNative]::Bounds($h))) 'Undock jumped or resized.'
+ $keyStep=[int][Math]::Ceiling(16*$dpi/96)
+ Need ($before.t-$work.t -ge $keyStep+24) 'Guest work area too small for keyboard growth and drag.'
+ Foreground $h
+ [TrayPadFeaturesNative]::ChromeKey(0x26)
+ $null=WaitFor {$r=[TrayPadFeaturesNative]::Bounds($h);$r.t -eq $before.t-$keyStep -and $r.b -eq $before.b -and $r.l -eq $before.l -and $r.r -eq $before.r} 'Floating keyboard growth failed at the bottom edge.'
+ $before=[TrayPadFeaturesNative]::Bounds($h)
  Need ($before.l-$work.l -ge 24 -and $before.t-$work.t -ge 24) 'Guest work area too small for floating drag fixture.'
  Foreground $h
  [TrayPadFeaturesNative]::Drag($before.l+60,$before.t+[int][Math]::Ceiling(9*$dpi/96),-24,-24)
@@ -385,7 +392,7 @@ public static class TrayPadFeaturesNative {
  Need ([TrayPadFeaturesNative]::SetWindowPos($h,[IntPtr]::Zero,$floating.l+8,$floating.t+8,0,0,0x15)) 'External floating move request failed.'
  $null=WaitFor {$r=[TrayPadFeaturesNative]::Bounds($h);$r.l -eq $floating.l+8 -and $r.t -eq $floating.t+8} 'Floating external move was refused.'
  $floating=[TrayPadFeaturesNative]::Bounds($h)
- RedClick $h$h
+ RedClick $h
  $null=WaitFor {$r=[TrayPadFeaturesNative]::Bounds($h);$r.b-$r.t -le [Math]::Ceiling(24*$dpi/96)} 'Floating roll failed.'
  $rolled=[TrayPadFeaturesNative]::Bounds($h)
  Start-Sleep -Milliseconds ([TrayPadFeaturesNative]::GetDoubleClickTime()+100)

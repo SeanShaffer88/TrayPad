@@ -785,22 +785,16 @@ unsafe fn chrome_key(hwnd: HWND, msg: u32, key: WPARAM) -> bool {
         0x52 => toggle_roll(hwnd),
         0x43 => crate::accent::open(hwnd),
         0x25..=0x28 => {
-            if let Some((normal, dpi, mode, false)) = with_state(|s| (s.normal_bounds,s.normal_dpi,s.preference.mode,s.rolled)) {
+            if let Some((normal, mode, false)) = with_state(|s| (s.normal_bounds,s.preference.mode,s.rolled)) {
                 let step=chrome::dip(hwnd,16);
+                let (dw,dh)=match key {
+                    0x25=>(step,0), 0x27=>(-step,0),
+                    0x26=>(0,step), _=>(0,-step),
+                };
                 let target=if mode==Mode::Floating {
-                    let (action,dx,dy)=match key {
-                        0x25=>(Action::ResizeLeft,-step,0), 0x27=>(Action::ResizeLeft,step,0),
-                        0x26=>(Action::ResizeBottom,0,step), _=>(Action::ResizeBottom,0,-step),
-                    };
-                    work_area(Some(normal)).and_then(|work|docking::resize_floating(FloatingPlacement{expanded:normal,dpi},action,dx,dy,work,minimum(hwnd))).map(|p|p.expanded)
+                    work_area(Some(normal)).and_then(|work|docking::resize_by_key(normal,dw,dh,work,minimum(hwnd)))
                 } else {
-                    let requested=match key {
-                        0x25=>Bounds{width:normal.width+step,..normal},
-                        0x27=>Bounds{width:normal.width-step,..normal},
-                        0x26=>Bounds{height:normal.height+step,..normal},
-                        _=>Bounds{height:normal.height-step,..normal},
-                    };
-                    Some(requested)
+                    Some(Bounds{width:normal.width+dw,height:normal.height+dh,..normal})
                 };
                 if let Some(target)=target {
                     if position_anchor(hwnd,target) {remember_window(hwnd);}
