@@ -31,14 +31,7 @@ fixture media the following names:
 }
 ```
 
-Use fixture-only optical media and a hidden WScript launcher in the guest
-so that no unrelated console is visible. The installer UI itself is not hidden.
-For example, with optical media at D:, launch this VBS from Win+R:
-
-```vbscript
-Set shell = CreateObject("WScript.Shell")
-shell.Run """C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ""D:\Test-InstallerLifecycle.ps1"" -SettingsRemoval", 0, False
-```
+Use an independently authorized strict disposable guest and reviewed transient read-only fixture transfer. Verify the exact copied bytes, detach the share, then use an ordinary permitted interactive launch route. Do not mount optical media or change PowerShell execution policy. If the signed fixture or observer script cannot execute under the existing policy, preserve the actual refusal and hold the gate; do not use another route to evade it. Keep the installer visible and calibrate the observer within the authorized guest.
 
 Require the complete COM1 receipt, including calibrated visible and hidden
 controls; zero new visible windows and zero nonbaseline show signals; actual
@@ -104,7 +97,7 @@ profile is needed.
 
 `Start-HiddenTrayPredecessor.ps1` and `Test-HiddenTrayUpdate.ps1`
 qualify a disposable, offline Windows 11 guest only. Use the unchanged
-public 1.4.1 package, exact same publisher pin and literal mixed-separator
+public 1.5.0 package for the 1.6.0 candidate, exact same publisher pin and literal mixed-separator
 installation receipt; preselect desktop-off and startup-on with Start Menu on.
 Seed only synthetic note and settings files and provide their exact manifest.
 Run each hidden mode (startup tray and dismissal) from a verified predecessor
@@ -121,3 +114,8 @@ AppWrap 1.16.4 hosted-stage-only provenance permits a private synthetic
 qualification build using `-QualificationOnly`. The ordinary build command
 fails closed until its exact runtime is independently verified in the public
 AppWrap MSI and the pin is updated. The private Setup is not a public release.
+
+
+## Exact shortcut naming and upgrade migration (1.6 candidate, held)
+
+New Desktop and Start Menu shortcuts are both `TrayPad.lnk`; independent receipt choices are `desktop:TrayPad` and `start_menu:TrayPad`. Startup remains `Start TrayPad at login.lnk`. The public 1.5.0 predecessor uses `TrayPad Desktop.lnk` and `desktop:TrayPad Desktop`. Existing tests deliberately refer to that legacy name only when verifying predecessor or absence/migration. The old explicit desktop-off value must remain off after upgrade. An additional true predecessor desktop-on migration and foreign links at either old/new name require the synthetic native migration assertions documented in `SHORTCUT-MIGRATION-GATE.md`. No manual cleanup or user desktop interaction is an acceptance path. Current pinned AppWrap 1.16.4 supports equal names by location, but its automatic upgrade path refuses removing an enabled previous shortcut key and cannot transfer a renamed false choice. This is a release hold, not a passed test. Do not use old fixture execution-policy override instructions or bypass any policy refusal. Use an independently approved strict guest and ordinary permitted launch path.

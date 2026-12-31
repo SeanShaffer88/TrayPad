@@ -46,7 +46,7 @@ location = "start_menu"
 default_enabled = true
 
 [[install.shortcuts]]
-name = "TrayPad Desktop"
+name = "TrayPad"
 target = "{app}/TrayPad.exe"
 location = "desktop"
 default_enabled = true
