@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0 (candidate, qualification pending)
+
+- Add Undock and checked Left, Center and Right docking choices in the tray menu.
+- In floating mode, move using the red top bar and resize using the side and bottom strips; keep roll-up and the accent picker.
+- Keep right docking for existing profiles and store the selected mode and expanded floating placement in a separate versioned preference.
+- Windows native interaction, upgrade and exact package verification are pending.
+
 ## 1.5.0
 
 - Anchor the editor to the bottom-right of the monitor work area. Resize from the top and left accent strips; roll up or restore with a double-click.

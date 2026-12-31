@@ -6,8 +6,8 @@ param(
  [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$SetupSha256,
  [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$PreviousExeSha256,
  [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$NewExeSha256,
- [Parameter(Mandatory)][ValidateSet('1.4.1')][string]$PreviousVersion,
- [Parameter(Mandatory)][string]$NewVersion,
+ [Parameter(Mandatory)][ValidateSet('1.5.0')][string]$PreviousVersion,
+ [Parameter(Mandatory)][ValidateSet('1.6.0')][string]$NewVersion,
  [Parameter(Mandatory)][string]$ProfileHashManifest,
  [Parameter(Mandatory)][string]$ConsoleObserver,
  [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ConsoleObserverSha256,
@@ -36,10 +36,11 @@ $data=Join-Path $env:APPDATA 'TrayPad'
 $receiptPath=Join-Path $env:LOCALAPPDATA 'AppWrap\State\traypad\install-receipt.json'
 $receipt=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
 Need ($receipt.version -eq $PreviousVersion -and $receipt.install_root -ceq ($env:LOCALAPPDATA+'/Programs/TrayPad')) 'Exact historical mixed path/version required.'
-$desktop=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'TrayPad Desktop.lnk'
+$desktop=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'TrayPad.lnk'
+$legacyDesktop=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'TrayPad Desktop.lnk'
 $start=Join-Path ([Environment]::GetFolderPath('Programs')) 'TrayPad.lnk'
 $login=Join-Path ([Environment]::GetFolderPath('Startup')) 'Start TrayPad at login.lnk'
-Need (!(Test-Path $desktop) -and (Test-Path $start) -and (Test-Path $login)) 'Expected explicit desktop-off/startup-on prior choices.'
+Need (!(Test-Path $desktop) -and !(Test-Path $legacyDesktop) -and (Test-Path $start) -and (Test-Path $login) -and $receipt.shortcut_choices.'desktop:TrayPad Desktop' -eq $false) 'Expected explicit legacy desktop-off/startup-on prior choices.'
 $expected=Get-Content -LiteralPath $ProfileHashManifest -Raw|ConvertFrom-Json
 function Preserved{
  $names=@('notes.txt','note-2.txt','tabs.txt','zoom.txt','window.txt','topmost.txt','format-1.txt','format-2.txt')
@@ -48,7 +49,7 @@ function Preserved{
 }
 function StartObserver([string]$script,[string]$label,[string]$extra){
  $folder=Join-Path $base.FullName $label;New-Item -ItemType Directory $folder|Out-Null
- $line='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Scratch "{1}" {2}' -f $script,$folder,$extra
+ $line='-NoProfile -NonInteractive -File "{0}" -Scratch "{1}" {2}' -f $script,$folder,$extra
  $psi=[Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe",$line);$psi.UseShellExecute=$false;$psi.CreateNoWindow=$true;$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
  $p=[Diagnostics.Process]::Start($psi);$stdout=$p.StandardOutput.ReadToEndAsync();$stderr=$p.StandardError.ReadToEndAsync()
  $null=WaitFor {if($p.HasExited){throw "$label observer exited before readiness: $($stderr.Result)"};Test-Path -LiteralPath "$folder\ready.json"} "$label observer not ready" 60
@@ -80,7 +81,7 @@ try{
  $root=@([TrayPadFixtureWindows]::RootWindows([uint32]$restored.Id))[0];$null=$restored.Handle
  $nextReceipt=Get-Content -LiteralPath $receiptPath -Raw|ConvertFrom-Json
  Need ($nextReceipt.version -eq $NewVersion -and $nextReceipt.previous_version -eq $PreviousVersion -and $nextReceipt.install_root -ceq $receipt.install_root) 'Upgrade version or raw mixed-path receipt changed.'
- Need (!(Test-Path $desktop) -and (Test-Path $start) -and (Test-Path $login) -and !$nextReceipt.shortcut_choices.'desktop:TrayPad Desktop' -and $nextReceipt.shortcut_choices.'startup:Start TrayPad at login') 'Explicit shortcut choices changed.'
+ Need (!(Test-Path $desktop) -and !(Test-Path $legacyDesktop) -and (Test-Path $start) -and (Test-Path $login) -and $nextReceipt.shortcut_choices.'desktop:TrayPad' -eq $false -and $nextReceipt.shortcut_choices.'start_menu:TrayPad' -eq $true -and 'desktop:TrayPad Desktop' -cnotin $nextReceipt.shortcut_choices.PSObject.Properties.Name -and $nextReceipt.shortcut_choices.'startup:Start TrayPad at login') 'Explicit shortcut choices changed.'
  $entries=@(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue|Where-Object DisplayName -ceq 'TrayPad')
  Need ($entries.Count -eq 1 -and $entries[0].DisplayVersion -eq $NewVersion) 'Exactly one upgraded registration required.'
  Preserved

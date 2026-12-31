@@ -20,7 +20,7 @@ function WaitUntil([int]$seconds,[scriptblock]$condition,$why){
 }
 function StartWatch([string]$label,[int]$seconds){
  $dir=Join-Path $scratch ('watch-'+$label);New-Item -ItemType Directory -Path $dir|Out-Null
- $psi=[Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe",('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Scratch "{1}" -TimeoutSeconds {2}' -f "$scratch\Watch-InstallerConsoles.ps1",$dir,$seconds))
+ $psi=[Diagnostics.ProcessStartInfo]::new("$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe",('-NoProfile -NonInteractive -File "{0}" -Scratch "{1}" -TimeoutSeconds {2}' -f "$scratch\Watch-InstallerConsoles.ps1",$dir,$seconds))
  $psi.UseShellExecute=$false;$psi.CreateNoWindow=$true;$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
  $p=[Diagnostics.Process]::Start($psi);$stdout=$p.StandardOutput.ReadToEndAsync();$stderr=$p.StandardError.ReadToEndAsync()
  WaitUntil 60 {if($p.HasExited){throw ('Observer exited early: '+$stderr.Result)};try{(Get-Content -LiteralPath "$dir\ready.json" -Raw -ErrorAction Stop|ConvertFrom-Json).hooks}catch{$false}} "Observer not ready: $label"
@@ -45,7 +45,7 @@ function EndWatch($w,[bool]$visibleExpected){
 }
 function Entry{@(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue|Where-Object DisplayName -ceq 'TrayPad')}
 function Preserved{foreach($p in $expected.Keys){Need ((Test-Path -LiteralPath $p -PathType Leaf) -and (Hash $p) -ceq $expected[$p]) "Profile preservation failure: $(Split-Path $p -Leaf)"}}
-function Removed{(!(Test-Path -LiteralPath $installed) -and !(Test-Path -LiteralPath $login) -and !(Test-Path -LiteralPath $desktop) -and !(Test-Path -LiteralPath $start) -and @(Entry).Count -eq 0)}
+function Removed{(!(Test-Path -LiteralPath $installed) -and !(Test-Path -LiteralPath $login) -and !(Test-Path -LiteralPath $desktop) -and !(Test-Path -LiteralPath $legacyDesktop) -and !(Test-Path -LiteralPath $start) -and @(Entry).Count -eq 0)}
 function NormalUninstall{
  $entries=@(Entry)
  Need ($entries.Count -eq 1) 'Expected one registered per-user entry.'
@@ -94,7 +94,8 @@ try{
  }
  $installed=Join-Path $env:LOCALAPPDATA 'Programs\TrayPad\TrayPad.exe'
  $data=Join-Path $env:APPDATA 'TrayPad'
- $desktop=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'TrayPad Desktop.lnk'
+ $desktop=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'TrayPad.lnk'
+ $legacyDesktop=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'TrayPad Desktop.lnk'
  $start=Join-Path ([Environment]::GetFolderPath('Programs')) 'TrayPad.lnk'
  $login=Join-Path ([Environment]::GetFolderPath('Startup')) 'Start TrayPad at login.lnk'
  Need ((Removed) -and !(Test-Path -LiteralPath $data) -and !@(Get-Process TrayPad -ErrorAction SilentlyContinue).Count) 'Fresh synthetic guest required; no prior TrayPad install, profile or process may exist.'
@@ -116,7 +117,10 @@ try{
  # Run child in the same interactive guest desktop; no displayed console is allocated.
  & "$scratch\Test-SetupWizard.ps1"
  OpenPort
- Need ((Hash $installed) -ceq $pin.exe -and @(Entry).Count -eq 1 -and (Test-Path $login) -and (Test-Path $desktop) -and (Test-Path $start)) 'Fresh GUI installation did not match payload, registration and selected shortcuts.'
+ Need ((Hash $installed) -ceq $pin.exe -and @(Entry).Count -eq 1 -and (Test-Path $login) -and (Test-Path $desktop) -and !(Test-Path $legacyDesktop) -and (Test-Path $start)) 'Fresh GUI installation did not match payload, registration and selected shortcuts.'
+ $candidateChoices=(Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'AppWrap\State\traypad\install-receipt.json') -Raw|ConvertFrom-Json).shortcut_choices
+ Need ($candidateChoices.'desktop:TrayPad' -eq $true -and $candidateChoices.'start_menu:TrayPad' -eq $true -and 'desktop:TrayPad Desktop' -cnotin $candidateChoices.PSObject.Properties.Name) 'New shortcut choices must use exact independent names.'
+ foreach($link in @($desktop,$start)){$candidateLink=(New-Object -ComObject WScript.Shell).CreateShortcut($link);Need ($candidateLink.TargetPath -ieq $installed -and !$candidateLink.Arguments) 'Candidate desktop/start-menu shortcut target mismatch.'}
  $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut($login)
  Need ($shortcut.TargetPath -ieq $installed -and $shortcut.Arguments -ceq '--tray') 'Login shortcut target/arguments mismatch.'
  Preserved
@@ -137,7 +141,7 @@ try{
  $p=[Diagnostics.Process]::Start($psi);$so=$p.StandardOutput.ReadToEndAsync();$se=$p.StandardError.ReadToEndAsync()
  Need ($p.WaitForExit(90000) -and $p.ExitCode -eq 0) 'Exact predecessor installation failed.'
  Need ((Hash $installed) -ceq $pin.previous_exe -and @(Entry).Count -eq 1 -and (Test-Path $login) -and
-  !(Test-Path $desktop) -and (Test-Path $start)) 'Predecessor identity or explicit shortcut choices mismatch.'
+  !(Test-Path $desktop) -and !(Test-Path $legacyDesktop) -and (Test-Path $start)) 'Predecessor identity or explicit shortcut choices mismatch.'
  $oldShortcut=(New-Object -ComObject WScript.Shell).CreateShortcut($login)
  Need ($oldShortcut.TargetPath -ieq $installed -and $oldShortcut.Arguments -ceq '--tray') 'Predecessor startup shortcut mismatch.'
  $oldProcess=Start-Process -FilePath $installed -PassThru
@@ -151,8 +155,10 @@ try{
  & "$scratch\Test-SetupWizard.ps1" -Upgrade
  OpenPort
  $current=@(Entry)
- Need ((Hash $installed) -ceq $pin.exe -and $current.Count -eq 1 -and $current[0].DisplayVersion -eq '1.4.1' -and
-  (Test-Path $login) -and !(Test-Path $desktop) -and (Test-Path $start)) 'Upgrade identity, version or explicit shortcut choices changed unexpectedly.'
+ Need ((Hash $installed) -ceq $pin.exe -and $current.Count -eq 1 -and $current[0].DisplayVersion -eq '1.6.0' -and
+  (Test-Path $login) -and !(Test-Path $desktop) -and !(Test-Path $legacyDesktop) -and (Test-Path $start)) 'Upgrade identity, version or explicit shortcut choices changed unexpectedly.'
+ $candidateChoices=(Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'AppWrap\State\traypad\install-receipt.json') -Raw|ConvertFrom-Json).shortcut_choices
+ Need ($candidateChoices.'desktop:TrayPad' -eq $false -and $candidateChoices.'start_menu:TrayPad' -eq $true -and 'desktop:TrayPad Desktop' -cnotin $candidateChoices.PSObject.Properties.Name) 'Upgrade must migrate explicit desktop-off without legacy key.'
  $newShortcut=(New-Object -ComObject WScript.Shell).CreateShortcut($login)
  Need ($newShortcut.TargetPath -ieq $installed -and $newShortcut.Arguments -ceq '--tray') 'Updated startup shortcut mismatch.'
  Need ($oldProcess.WaitForExit(15000)) 'The installed predecessor did not shut down.'
@@ -161,7 +167,7 @@ try{
  Need ($restored.Count -eq 1 -and $restored[0].Id -ne $oldProcess.Id -and $restored[0].Path -ieq $installed -and (Hash $restored[0].Path) -ceq $pin.exe) 'Restored process did not match the exact new executable.'
  Need ($restored[0].CloseMainWindow() -and $restored[0].WaitForExit(15000)) 'Restored app did not exit normally.'
  Preserved
- Report @{phase='ordinary-ui-running-upgrade';from='1.4.0';to='1.4.1';profileHashesPreserved=$true;oneEntry=$true;desktopExplicitOff=$true;startupExplicitOn=$true;oldProcessExited=$true;exactSingleNewProcessRestored=$true}
+ Report @{phase='ordinary-ui-running-upgrade';from='1.5.0';to='1.6.0';profileHashesPreserved=$true;oneEntry=$true;desktopExplicitOff=$true;startupExplicitOn=$true;oldProcessExited=$true;exactSingleNewProcessRestored=$true}
  if($SettingsRemoval){
   Start-Process 'ms-settings:appsfeatures'
   Report @{phase='settings-removal-ready';note='Use native Windows Installed Apps UI to remove TrayPad; observer still active.'}

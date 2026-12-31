@@ -9,6 +9,8 @@ use crate::{chrome, core, rich, tray};
 use std::time::{Duration, Instant};
 use crate::win32::*;
 use crate::window_layout::{self, Bounds};
+use crate::window_layout::docking::{self, Action, FloatingPlacement, Gesture, Mode, Preference, Region};
+use crate::window_layout::docking_storage::Snapshot;
 
 const BLACK: u32 = 0x0000_0000;
 const TEXT_COLOR: u32 = 0x00F5_F4F4; // #F4F4F5 as COLORREF (TrayVault dark text)
@@ -28,7 +30,7 @@ struct Pane {
 
 #[derive(Clone, Copy)]
 struct ResizeDrag {
-    x: i32, y: i32, normal: Bounds, vertical: bool, started: bool,
+    x: i32, y: i32, normal: Bounds, dpi: u32, action: Action, started: bool,
 }
 
 struct State {
@@ -49,11 +51,16 @@ struct State {
     taskbar_created: u32,
     normal_bounds: Bounds,
     normal_dpi: u32,
+    preference: Preference,
+    docking_snapshot: Option<Snapshot>,
+    pending_mode: Option<Mode>,
     rolled: bool,
     topmost: bool,
     drag: Option<ResizeDrag>,
     last_drag_resized: bool,
     placing: bool,
+    placement_valid: bool,
+    was_iconic: bool,
     accent: u32,
 }
 
@@ -167,8 +174,11 @@ fn change_zoom(px: i32) {
 
 unsafe fn show_editor(hwnd: HWND) {
     reanchor(hwnd);
+    let was_placing=with_state(|s|std::mem::replace(&mut s.placing,true)).unwrap_or(false);
     ShowWindow(hwnd, if IsIconic(hwnd) != 0 { SW_RESTORE } else { SW_SHOW });
+    with_state(|s|{s.placing=was_placing;s.was_iconic=false;});
     reanchor(hwnd);
+    if let Some(mode)=with_state(|s|s.pending_mode).flatten() {change_mode(hwnd,mode);}
     SetForegroundWindow(hwnd);
     if let Some((edit, rolled)) = with_state(|s| (s.edit, s.rolled)) {
         SetFocus(if rolled { hwnd } else { edit });
@@ -576,59 +586,103 @@ unsafe fn layout_editor(hwnd: HWND, edit: HWND) {
     }
 }
 
-// Client-space strips own pointer capture; native caption dragging and
-// bottom/right sizing are intentionally unavailable.
-unsafe fn strip_at(hwnd: HWND, x: i32, y: i32) -> Option<bool> {
+// Client-space strips own pointer capture. Native caption dragging stays disabled.
+unsafe fn region_at(hwnd: HWND, x: i32, y: i32) -> Region {
     let mut rect=Rect::default();
-    if GetClientRect(hwnd,&mut rect)==0 || x<0 || y<0 || x>=rect.right || y>=rect.bottom {return None;}
+    if GetClientRect(hwnd,&mut rect)==0 { return Region::Outside; }
     let (edge,top)=resize_margin(hwnd);
-    if y<top && x<rect.right-chrome::dip(hwnd,28) {return Some(true);}
-    if y>=top && x<edge && !with_state(|s|s.rolled).unwrap_or(false) {return Some(false);}
-    None
+    let (mode,rolled)=with_state(|s|(s.preference.mode,s.rolled)).unwrap_or((Mode::Right,false));
+    docking::hit_region(mode,rolled,(rect.right,rect.bottom),(x,y),edge,top,
+        y<top && x>=rect.right-chrome::dip(hwnd,28))
 }
 
-unsafe fn pointer_strip(hwnd: HWND) -> Option<bool> {
+unsafe fn pointer_region(hwnd: HWND) -> Region {
     let mut p=Point::default();
-    if GetCursorPos(&mut p)==0 || ScreenToClient(hwnd,&mut p)==0 {return None;}
-    strip_at(hwnd,p.x,p.y)
+    if GetCursorPos(&mut p)==0 || ScreenToClient(hwnd,&mut p)==0 {return Region::Outside;}
+    region_at(hwnd,p.x,p.y)
+}
+
+fn gesture(region: Region, kind: Gesture, moved: bool) -> Action {
+    let (mode,rolled)=with_state(|s|(s.preference.mode,s.rolled)).unwrap_or((Mode::Right,false));
+    docking::pointer_action(mode,rolled,region,kind,moved)
+}
+
+fn minimum(hwnd: HWND) -> (i32,i32) {
+    (chrome::dip(hwnd,window_layout::MIN_WIDTH),chrome::dip(hwnd,window_layout::MIN_HEIGHT))
+}
+
+unsafe fn actual_bounds(hwnd: HWND) -> Option<Bounds> {
+    if IsIconic(hwnd)!=0 {return None;}
+    let mut rect=Rect::default();
+    if GetWindowRect(hwnd,&mut rect)==0 {return None;}
+    let b=Bounds{x:rect.left,y:rect.top,width:rect.right-rect.left,height:rect.bottom-rect.top};
+    (b.width>0 && b.height>0).then_some(b)
+}
+
+fn shown_bounds(mode: Mode, expanded: Bounds, rolled: bool, strip: i32) -> Bounds {
+    if !rolled { return expanded; }
+    let height=strip.min(expanded.height);
+    let y=if mode==Mode::Floating { expanded.y } else { expanded.y+expanded.height-height };
+    Bounds {y,height,..expanded}
 }
 
 unsafe fn anchor_target(hwnd: HWND, normal: Bounds, rolled: bool) -> Option<(Bounds,Bounds)> {
-    let reference=with_state(|s|s.normal_bounds).unwrap_or(normal);
+    let (mode,dpi)=with_state(|s|(s.preference.mode,s.normal_dpi))?;
+    let reference=if mode==Mode::Floating && rolled {shown_bounds(mode,normal,true,roll_height(hwnd))}else{normal};
     let work=work_area(Some(reference))?;
-    let expanded=window_layout::fit_size(normal.width,normal.height,work,
-        chrome::dip(hwnd,window_layout::MIN_WIDTH),chrome::dip(hwnd,window_layout::MIN_HEIGHT));
-    let shown=if rolled {
-        let height=roll_height(hwnd).min(work.height);
-        Bounds {y:work.y+work.height-height,height,..expanded}
-    } else {expanded};
-    Some((expanded,shown))
+    let expanded=if mode==Mode::Floating {
+        if rolled {
+            // While folded, recover the visible strip rather than the hidden height.
+            let strip=roll_height(hwnd).min(work.height).min(normal.height);
+            let width=normal.width.min(work.width);
+            Bounds{x:normal.x.clamp(work.x,work.x+work.width-width),
+                y:normal.y.clamp(work.y,work.y+work.height-strip),width,..normal}
+        } else {
+            docking::recover_floating(FloatingPlacement{expanded:normal,dpi},work,dpi,minimum(hwnd))?.expanded
+        }
+    } else {
+        docking::reanchor(mode,normal,work,minimum(hwnd))?
+    };
+    Some((expanded,shown_bounds(mode,expanded,rolled,roll_height(hwnd))))
 }
 
-unsafe fn position_anchor(hwnd: HWND, normal: Bounds) {
+// No state borrow across Windows calls. Read back actual geometry after success;
+// WM_DPICHANGED may re-enter and update the expanded size while positioning.
+unsafe fn apply_placement(hwnd: HWND, expanded: Bounds, shown: Bounds) -> bool {
+    let Some((mode,rolled,prior_dpi,was_placing))=with_state(|s|(s.preference.mode,s.rolled,s.normal_dpi,s.placing)) else {return false;};
+    if IsIconic(hwnd)!=0 {return false;}
+    with_state(|s|s.placing=true);
+    let ok=actual_bounds(hwnd)==Some(shown)
+        || SetWindowPos(hwnd,null_mut(),shown.x,shown.y,shown.width,shown.height,SWP_NOACTIVATE|0x0004)!=0;
+    with_state(|s|s.placing=was_placing);
+    let actual=if ok {actual_bounds(hwnd)} else {None};
+    let Some(actual)=actual else {with_state(|s|s.placement_valid=false);return false;};
+    let dpi=GetDpiForWindow(hwnd).max(96);
+    if dpi==prior_dpi && actual!=shown {with_state(|s|s.placement_valid=false);return false;}
+    let height=if rolled {window_layout::scale_dimension(expanded.height,prior_dpi,dpi)} else {actual.height};
+    let normal=Bounds{x:actual.x,y:if rolled && mode!=Mode::Floating {actual.y+actual.height-height} else {actual.y},
+        width:actual.width,height};
+    with_state(|s|{s.normal_bounds=normal;s.normal_dpi=dpi;s.placement_valid=true;});
+    true
+}
+unsafe fn position_anchor(hwnd: HWND, normal: Bounds) -> bool {
     let rolled=with_state(|s|s.rolled).unwrap_or(false);
-    if let Some((expanded,shown))=anchor_target(hwnd,normal,rolled) {
-        let previous=with_state(|s|std::mem::replace(&mut s.normal_bounds,expanded));
-        let mut rect=Rect::default();
-        if GetWindowRect(hwnd,&mut rect)!=0 && (rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top)==(shown.x,shown.y,shown.width,shown.height){return;}
-        with_state(|s|s.placing=true);
-        if SetWindowPos(hwnd,null_mut(),shown.x,shown.y,shown.width,shown.height,SWP_NOACTIVATE|0x0004)==0 {
-            if let Some(old)=previous {with_state(|s|s.normal_bounds=old);}
-        }
-        with_state(|s|s.placing=false);
-    }
+    let Some((expanded,shown))=anchor_target(hwnd,normal,rolled) else {return false;};
+    apply_placement(hwnd,expanded,shown)
 }
 unsafe fn reanchor(hwnd: HWND) {
-    if IsIconic(hwnd)==0 {
+    if IsIconic(hwnd)==0 && !with_state(|s|s.placing).unwrap_or(true) {
         if let Some(normal)=with_state(|s|s.normal_bounds) {position_anchor(hwnd,normal);}
     }
 }
 
-unsafe fn begin_resize(hwnd: HWND, vertical: bool) {
-    if with_state(|s|s.rolled).unwrap_or(true) { return; }
+unsafe fn begin_resize(hwnd: HWND, action: Action) {
+    if action==Action::Ignore {return;}
     let mut p=Point::default();
     if GetCursorPos(&mut p)==0 {return;}
-    with_state(|s|{s.last_drag_resized=false;s.drag=Some(ResizeDrag{x:p.x,y:p.y,normal:s.normal_bounds,vertical,started:false});});
+    // Resizes begin from a recovered rectangle; moves may cross monitors.
+    if action!=Action::Move {reanchor(hwnd);}
+    with_state(|s|{s.last_drag_resized=false;s.drag=Some(ResizeDrag{x:p.x,y:p.y,normal:s.normal_bounds,dpi:s.normal_dpi,action,started:false});});
     SetCapture(hwnd);
 }
 
@@ -637,21 +691,84 @@ unsafe fn update_resize(hwnd: HWND) {
     if GetCapture()!=hwnd {cancel_drag(hwnd);return;}
     let mut p=Point::default();
     if GetCursorPos(&mut p)==0 {return;}
-    let delta=if drag.vertical {drag.y-p.y} else {drag.x-p.x};
-    let threshold=GetSystemMetricsForDpi(if drag.vertical {69} else {68},GetDpiForWindow(hwnd).max(96)).max(3);
-    if !drag.started && delta.abs()<threshold {return;}
+    let dpi=GetDpiForWindow(hwnd).max(96);
+    let thresholds=(GetSystemMetricsForDpi(68,dpi),GetSystemMetricsForDpi(69,dpi));
+    if !drag.started && !docking::drag_started(drag.action,(drag.x,drag.y),(p.x,p.y),thresholds) {return;}
     drag.started=true;
     with_state(|s|s.drag=Some(drag));
-    let normal=if drag.vertical {Bounds{height:drag.normal.height.saturating_add(delta),..drag.normal}}
-        else {Bounds{width:drag.normal.width.saturating_add(delta),..drag.normal}};
-    position_anchor(hwnd,normal);
+    let (dx,dy)=(p.x.saturating_sub(drag.x),p.y.saturating_sub(drag.y));
+    let (mode,rolled)=with_state(|s|(s.preference.mode,s.rolled)).unwrap_or((Mode::Right,false));
+    let placement=FloatingPlacement{expanded:drag.normal,dpi:drag.dpi};
+    let target=if mode==Mode::Floating {
+        if drag.action==Action::Move { docking::move_floating(placement,dx,dy).map(|p|p.expanded) }
+        else {work_area(Some(drag.normal)).and_then(|work|docking::resize_floating(placement,drag.action,dx,dy,work,minimum(hwnd))).map(|p|p.expanded)}
+    } else {
+        work_area(Some(drag.normal)).and_then(|work|docking::resize_docked(mode,drag.action,drag.normal,dx,dy,work,minimum(hwnd)))
+    };
+    if let Some(normal)=target {
+        apply_placement(hwnd,normal,shown_bounds(mode,normal,rolled,roll_height(hwnd)));
+    }
 }
 unsafe fn cancel_drag(hwnd: HWND) {
     let drag=with_state(|s|s.drag.take()).flatten();
     if GetCapture()==hwnd {ReleaseCapture();}
-    if drag.is_some_and(|d|d.started) {with_state(|s|s.last_drag_resized=true);remember_window(hwnd);}
+    if drag.is_some_and(|d|d.started) {
+        with_state(|s|s.last_drag_resized=true);
+        reanchor(hwnd);
+        remember_window(hwnd);
+    }
 }
 
+unsafe fn save_docking(value: Preference) -> std::io::Result<()> {
+    let (dir,snapshot)=with_state(|s|(s.dir.clone(),s.docking_snapshot.clone()))
+        .ok_or_else(||std::io::Error::other("Docking state unavailable"))?;
+    let snapshot=snapshot.ok_or_else(||std::io::Error::other("Docking setting could not be read"))?;
+    let fresh=snapshot.save(&dir,value)?;
+    with_state(|s|{s.docking_snapshot=Some(fresh);s.preference=value;});
+    Ok(())
+}
+
+const APPLY_PENDING_DOCK: u32=0x8005;
+unsafe fn change_mode(hwnd: HWND, mode: Mode) {
+    cancel_drag(hwnd);
+    let Some((old,normal,dpi,rolled,valid,snapshot))=with_state(|s|(s.preference,s.normal_bounds,s.normal_dpi,s.rolled,s.placement_valid,s.docking_snapshot.clone())) else {return;};
+    if mode==old.mode {with_state(|s|s.pending_mode=None);return;}
+    if !snapshot.is_some_and(|s|matches!(s.stored(),docking::Stored::Missing|docking::Stored::Valid(_))) {
+        storage_message(hwnd,"TrayPad cannot change docking because its existing setting could not be safely read or replaced.");
+        return;
+    }
+    if IsIconic(hwnd)!=0 {
+        with_state(|s|s.pending_mode=Some(mode));
+        return;
+    }
+    with_state(|s|s.pending_mode=None);
+    if !valid {storage_message(hwnd,"TrayPad could not verify the current window placement.");return;}
+    let Some(visible)=actual_bounds(hwnd) else {return;};
+    let next=if mode==Mode::Floating {
+        old.undock(visible,normal,dpi).map(|(value,_)|value)
+    } else {old.dock(mode)};
+    let Some(mut next)=next else {return;};
+    with_state(|s|s.preference=next);
+    let moved=if mode==Mode::Floating {
+        // Undock must leave the exact visible rectangle alone.
+        let expanded=next.floating.unwrap().expanded;
+        apply_placement(hwnd,expanded,visible)
+    } else {position_anchor(hwnd,normal)};
+    if moved && mode==Mode::Floating {
+        if let Some(value)=with_state(|s|next.remember_floating(FloatingPlacement{expanded:s.normal_bounds,dpi:s.normal_dpi})).flatten() {next=value;}
+    }
+    let saved=if moved {save_docking(next)} else {Err(std::io::Error::other("Window placement failed"))};
+    if let Err(err)=saved {
+        with_state(|s|{s.preference=old;s.normal_bounds=normal;s.normal_dpi=dpi;});
+        if !apply_placement(hwnd,normal,shown_bounds(old.mode,normal,rolled,roll_height(hwnd))) {
+            with_state(|s|s.placement_valid=false);
+        }
+        storage_message(hwnd,&format!("TrayPad could not change docking. The previous preference is unchanged.\n\n{err}"));
+    } else {
+        remember_window(hwnd);
+    }
+    InvalidateRect(hwnd,null_mut(),0);
+}
 fn is_chrome_shortcut(msg: u32, key: WPARAM, ctrl: bool, left_alt: bool, right_alt: bool) -> bool {
     // AltGr produces Ctrl+Alt on many international keyboards. Reserve
     // only explicit left-Alt shortcuts; never consume right-Alt typing.
@@ -668,16 +785,20 @@ unsafe fn chrome_key(hwnd: HWND, msg: u32, key: WPARAM) -> bool {
         0x52 => toggle_roll(hwnd),
         0x43 => crate::accent::open(hwnd),
         0x25..=0x28 => {
-            if let Some((normal, false)) = with_state(|s| (s.normal_bounds, s.rolled)) {
-                let step = chrome::dip(hwnd, 16);
-                let normal = match key {
-                    0x25 => Bounds { width: normal.width + step, ..normal },
-                    0x27 => Bounds { width: normal.width - step, ..normal },
-                    0x26 => Bounds { height: normal.height + step, ..normal },
-                    _ => Bounds { height: normal.height - step, ..normal },
+            if let Some((normal, mode, false)) = with_state(|s| (s.normal_bounds,s.preference.mode,s.rolled)) {
+                let step=chrome::dip(hwnd,16);
+                let (dw,dh)=match key {
+                    0x25=>(step,0), 0x27=>(-step,0),
+                    0x26=>(0,step), _=>(0,-step),
                 };
-                position_anchor(hwnd, normal);
-                remember_window(hwnd);
+                let target=if mode==Mode::Floating {
+                    work_area(Some(normal)).and_then(|work|docking::resize_by_key(normal,dw,dh,work,minimum(hwnd)))
+                } else {
+                    Some(Bounds{width:normal.width+dw,height:normal.height+dh,..normal})
+                };
+                if let Some(target)=target {
+                    if position_anchor(hwnd,target) {remember_window(hwnd);}
+                }
             }
         }
         _ => return false,
@@ -699,12 +820,9 @@ unsafe fn toggle_roll(hwnd: HWND) {
         }
     }
     let Some((expanded,target))=anchor_target(hwnd,normal,!rolled) else {return;};
-    with_state(|s| { s.rolled = !rolled; s.scroll_until = None; s.normal_bounds=expanded; });
+    with_state(|s| { s.rolled = !rolled; s.scroll_until = None; });
     KillTimer(hwnd, SCROLL_TIMER);
-    with_state(|s|s.placing=true);
-    let moved=SetWindowPos(hwnd, null_mut(), target.x,target.y,target.width,target.height,SWP_NOACTIVATE|0x0004);
-    with_state(|s|s.placing=false);
-    if moved==0 {
+    if !apply_placement(hwnd,expanded,target) {
         with_state(|s| { s.rolled = rolled; s.normal_bounds = normal; });
         layout_editor(hwnd, edit);
         if !rolled { ShowWindow(edit,SW_SHOWNOACTIVATE); }
@@ -738,13 +856,22 @@ unsafe fn toggle_topmost(hwnd: HWND) {
     with_state(|s| s.topmost = !before);
 }
 
-unsafe fn remember_window(_hwnd: HWND) {
-    // Store the expanded anchored geometry, never transient minimized/rolled bounds.
-    if let Some((dir, bounds,dpi)) = with_state(|s| (s.dir.clone(), s.normal_bounds,s.normal_dpi)) {
-        let _ = window_layout::save_with_dpi(&dir, bounds,dpi);
+unsafe fn remember_window(hwnd: HWND) {
+    // Store only verified expanded geometry; never minimized or rolled sizes.
+    let Some((dir,bounds,dpi,pref,valid,placing))=with_state(|s|(s.dir.clone(),s.normal_bounds,s.normal_dpi,s.preference,s.placement_valid,s.placing)) else {return;};
+    if !valid || placing || IsIconic(hwnd)!=0 {return;}
+    if pref.mode==Mode::Floating {
+        if let Some(next)=pref.remember_floating(FloatingPlacement{expanded:bounds,dpi}) {
+            if next!=pref {
+                if let Err(err)=save_docking(next) {
+                    storage_message(hwnd,&format!("TrayPad could not save the floating position. It is changed for this session only.\n\n{err}"));
+                    return;
+                }
+            }
+        }
     }
+    let _=window_layout::save_with_dpi(&dir,bounds,dpi);
 }
-
 unsafe fn work_area(saved: Option<Bounds>) -> Option<Bounds> {
     let anchor = saved.unwrap_or(Bounds { x: 0, y: 0, width: 1, height: 1 });
     let r = Rect { left: anchor.x, top: anchor.y, right: anchor.x + anchor.width,
@@ -773,43 +900,53 @@ unsafe extern "system" fn window_proc(
     match msg {
         tray::SHOW => { show_editor(hwnd); 0 }
         tray::CALLBACK => {
-            let topmost = with_state(|s| s.topmost).unwrap_or(false);
-            tray::event(hwnd, w, l, topmost, || {
+            let (topmost,mode,pending)=with_state(|s|(s.topmost,s.preference.mode,s.pending_mode)).unwrap_or((false,Mode::Right,None));
+            tray::event(hwnd, w, l, topmost, mode, pending, || {
                 if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 { show_editor(hwnd); }
                 else { hide_editor(hwnd); }
             });
             0
         }
         tray::TOGGLE_TOPMOST => { toggle_topmost(hwnd); 0 }
+        tray::SELECT_DOCK => {if let Some(mode)=tray::dock_choice(w) {change_mode(hwnd,mode);} 0}
+        APPLY_PENDING_DOCK => {
+            if IsIconic(hwnd)==0 {
+                if let Some(mode)=with_state(|s|s.pending_mode).flatten() {change_mode(hwnd,mode);}
+            }
+            0
+        }
         WM_LBUTTONDOWN => {
             with_state(|s|s.last_drag_resized=false);
-            if let Some(vertical)=strip_at(hwnd,l as i16 as i32,(l>>16) as i16 as i32) {begin_resize(hwnd,vertical);}
+            begin_resize(hwnd,gesture(region_at(hwnd,l as i16 as i32,(l>>16) as i16 as i32),Gesture::Drag,false));
             0
         }
         WM_LBUTTONDBLCLK => {
             let moved=with_state(|s|s.last_drag_resized || s.drag.is_some_and(|d|d.started)).unwrap_or(false);
-            with_state(|s|s.last_drag_resized=false);
             cancel_drag(hwnd);
-            if !moved && strip_at(hwnd,l as i16 as i32,(l>>16) as i16 as i32)==Some(true) {toggle_roll(hwnd);}
+            if gesture(region_at(hwnd,l as i16 as i32,(l>>16) as i16 as i32),Gesture::DoubleClick,moved)==Action::ToggleRoll {toggle_roll(hwnd);}
+            with_state(|s|s.last_drag_resized=false);
             0
         }
         WM_MOUSEMOVE => {update_resize(hwnd);0}
         WM_LBUTTONUP | WM_CAPTURECHANGED | WM_CANCELMODE => {cancel_drag(hwnd);0}
         WM_RBUTTONUP => {
-            if strip_at(hwnd,l as i16 as i32,(l>>16) as i16 as i32)==Some(true) {crate::accent::open(hwnd);}
+            if gesture(region_at(hwnd,l as i16 as i32,(l>>16) as i16 as i32),Gesture::ContextClick,false)==Action::OpenAccent {crate::accent::open(hwnd);}
             0
         }
         WM_SETCURSOR => {
-            if let Some(vertical)=pointer_strip(hwnd) {
-                let rolled=with_state(|s|s.rolled).unwrap_or(false);
-                let id=if rolled {32512} else if vertical {32645} else {32644};
-                SetCursor(LoadCursorW(null_mut(),id as *const u16));
-                return 1;
+            let region=pointer_region(hwnd);
+            let id=match gesture(region,Gesture::Drag,false) {
+                Action::Move=>32646, Action::ResizeTop|Action::ResizeBottom=>32645,
+                Action::ResizeLeft|Action::ResizeRight|Action::ResizeCenteredLeft|Action::ResizeCenteredRight=>32644,
+                _=>32512,
+            };
+            if region!=Region::Body && region!=Region::Outside {
+                SetCursor(LoadCursorW(null_mut(),id as *const u16)); return 1;
             }
             DefWindowProcW(hwnd,msg,w,l)
         }
         WM_SETTINGCHANGE | WM_DISPLAYCHANGE => {crate::accent::cancel_for(hwnd);cancel_drag(hwnd);reanchor(hwnd);0}
-        WM_SYSCOMMAND if matches!(w&0xfff0,0xf000|0xf010|0xf030) => 0,
+        WM_SYSCOMMAND if matches!(w&0xfff0,0xf000|0xf030) || (w&0xfff0==0xf010 && with_state(|s|s.preference.mode!=Mode::Floating).unwrap_or(true)) => 0,
         WM_KEYDOWN | WM_SYSKEYDOWN if chrome_key(hwnd,msg,w) => 0,
         WM_NCCALCSIZE => 0, // Give the full window to the black client.
         WM_NCHITTEST => HTCLIENT,
@@ -823,9 +960,18 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_WINDOWPOSCHANGED => {
-            // The default handler generates WM_SIZE for our editor layout.
             let result=DefWindowProcW(hwnd,msg,w,l);
-            if !with_state(|s|s.placing).unwrap_or(true) && IsIconic(hwnd)==0 {reanchor(hwnd);}
+            if IsIconic(hwnd)!=0 {with_state(|s|s.was_iconic=true);}
+            else if let Some((mode,placing,rolled,pending,normal,was_iconic))=with_state(|s|(s.preference.mode,s.placing,s.rolled,s.pending_mode,s.normal_bounds,s.was_iconic)) {
+                if !placing {
+                    if mode!=Mode::Floating || was_iconic {with_state(|s|s.was_iconic=false);reanchor(hwnd);}
+                    else if let Some(actual)=actual_bounds(hwnd) {
+                        let dpi=GetDpiForWindow(hwnd).max(96);
+                        with_state(|s|{s.normal_bounds=Bounds{height:if rolled {normal.height.max(actual.height)}else{actual.height},..actual};s.normal_dpi=dpi;s.placement_valid=true;});
+                    }
+                    if pending.is_some(){PostMessageW(hwnd,APPLY_PENDING_DOCK,0,0);}
+                }
+            }
             result
         }
         WM_SIZE if w != SIZE_MINIMIZED => {
@@ -836,15 +982,33 @@ unsafe extern "system" fn window_proc(
         }
         WM_DPICHANGED => {
             crate::accent::cancel_for(hwnd);
-            cancel_drag(hwnd);
             let new_dpi=(w as u32 & 0xffff).max(96);
-            if let Some(normal)=with_state(|s| {
-                let scale=|value:i32| window_layout::scale_dimension(value,s.normal_dpi,new_dpi);
-                s.normal_bounds.width=scale(s.normal_bounds.width);
-                s.normal_bounds.height=scale(s.normal_bounds.height);
-                s.normal_dpi=new_dpi;
-                s.normal_bounds
-            }) {position_anchor(hwnd,normal);}
+            if let Some((mode,rolled,normal,old_dpi))=with_state(|s|(s.preference.mode,s.rolled,s.normal_bounds,s.normal_dpi)) {
+                if IsIconic(hwnd)==0 {
+                    if mode==Mode::Floating && l!=0 {
+                        let rect=&*(l as *const Rect);
+                        let suggested=Bounds{x:rect.left,y:rect.top,width:rect.right-rect.left,height:rect.bottom-rect.top};
+                        let expanded=Bounds{height:if rolled {window_layout::scale_dimension(normal.height,old_dpi,new_dpi)}else{suggested.height},..suggested};
+                        with_state(|s|s.normal_dpi=new_dpi);
+                        if apply_placement(hwnd,expanded,suggested) {
+                            let mut cursor=Point::default();
+                            if GetCursorPos(&mut cursor)!=0 {
+                                with_state(|s|if let Some(drag)=s.drag.as_mut() {
+                                    drag.x=cursor.x;drag.y=cursor.y;drag.normal=s.normal_bounds;drag.dpi=s.normal_dpi;
+                                });
+                            }
+                        } else {with_state(|s|{s.normal_dpi=old_dpi;s.placement_valid=false;});}
+                    } else {
+                        let active=with_state(|s|s.drag.take()).flatten();
+                        if active.is_some_and(|d|d.started){with_state(|s|s.last_drag_resized=true);}
+                        if GetCapture()==hwnd {ReleaseCapture();}
+                        let physical=Bounds{width:window_layout::scale_dimension(normal.width,old_dpi,new_dpi),
+                            height:window_layout::scale_dimension(normal.height,old_dpi,new_dpi),..normal};
+                        with_state(|s|s.normal_dpi=new_dpi);
+                        if !position_anchor(hwnd,physical) {with_state(|s|{s.normal_dpi=old_dpi;s.placement_valid=false;});}
+                    }
+                }
+            }
             if let Some((edit,px))=with_state(|s|(s.edit,s.font_px)){layout_editor(hwnd,edit);apply_font(px);}
             0
         }
@@ -857,7 +1021,16 @@ unsafe extern "system" fn window_proc(
                 let accent=with_state(|s|s.accent).unwrap_or(chrome::RED);
                 chrome::fill(dc,&Rect {left:0,top:0,right:client.right,bottom:top.min(client.bottom)},accent);
                 if !with_state(|s|s.rolled).unwrap_or(false) {
-                    chrome::fill(dc,&Rect{left:0,top,right:edge,bottom:client.bottom},accent);
+                    let mode=with_state(|s|s.preference.mode).unwrap_or(Mode::Right);
+                    if matches!(mode,Mode::Right|Mode::Center|Mode::Floating) {
+                        chrome::fill(dc,&Rect{left:0,top,right:edge,bottom:client.bottom},accent);
+                    }
+                    if matches!(mode,Mode::Left|Mode::Center|Mode::Floating) {
+                        chrome::fill(dc,&Rect{left:(client.right-edge).max(0),top,right:client.right,bottom:client.bottom},accent);
+                    }
+                    if mode==Mode::Floating {
+                        chrome::fill(dc,&Rect{left:0,top:(client.bottom-edge).max(0),right:client.right,bottom:client.bottom},accent);
+                    }
                 }
             }
             EndPaint(hwnd, &paint);
@@ -1026,10 +1199,21 @@ pub fn run() {
         RegisterClassW(&class);
 
         let title = wide("TrayPad"); // Taskbar label and window identity, not visible chrome.
-        let saved = window_layout::load_with_dpi(&dir);
-        let remembered=saved.map(|v|v.0);
-        let start = work_area(remembered).map(|work| window_layout::fit(remembered, work))
-            .unwrap_or(Bounds { x: 40, y: 40, width: 760, height: 540 });
+        let saved=window_layout::load_with_dpi(&dir);
+        let docking_snapshot=Snapshot::read(&dir).ok();
+        let preference=docking_snapshot.as_ref().map(Snapshot::effective).unwrap_or_default();
+        let floating=if preference.mode==Mode::Floating {preference.floating} else {None};
+        let remembered=floating.map(|f|f.expanded).or_else(||saved.map(|v|v.0));
+        let start=work_area(remembered).and_then(|work| {
+            if let Some(value)=floating {
+                docking::recover_floating(value,work,value.dpi,(window_layout::MIN_WIDTH,window_layout::MIN_HEIGHT)).map(|p|p.expanded)
+            } else if preference.mode==Mode::Right {
+                Some(window_layout::fit(remembered,work))
+            } else {
+                let (width,height)=remembered.map(|b|(b.width,b.height)).unwrap_or((760,540));
+                docking::dock_bounds(preference.mode,width,height,work,(window_layout::MIN_WIDTH,window_layout::MIN_HEIGHT))
+            }
+        }).unwrap_or(Bounds{x:40,y:40,width:760,height:540});
         let topmost = core::load_topmost(&dir);
         let hwnd = CreateWindowExW(
             WS_EX_APPWINDOW | if topmost { WS_EX_TOPMOST } else { 0 },
@@ -1086,12 +1270,12 @@ pub fn run() {
             *cell.borrow_mut() = Some(State {
                 window: hwnd, edit, panes, tabs, markdown_ids, bar, scroll_cover, scroll_until: None,
                 font: null_mut(), black_brush, font_px, dir:dir.clone(), tray_icon: app_icon,
-                tray_ready: false, taskbar_created, normal_bounds: start, normal_dpi: GetDpiForWindow(hwnd).max(96), rolled: false, topmost, drag:None, last_drag_resized:false, placing:false, accent:crate::accent::load(&dir),
+                tray_ready: false, taskbar_created, normal_bounds: start, normal_dpi: GetDpiForWindow(hwnd).max(96), preference, docking_snapshot, pending_mode:None, rolled: false, topmost, drag:None, last_drag_resized:false, placing:false, placement_valid:false, was_iconic:false, accent:crate::accent::load(&dir),
             });
         });
         // Legacy v1 was produced by the DPI-unaware editor in 96-DPI
         // coordinates. Preserve its logical size; v2 records actual DPI.
-        let (remembered,saved_dpi)=saved.unwrap_or((Bounds{width:760,height:540,..start},None));
+        let (remembered,saved_dpi)=floating.map(|f|(f.expanded,Some(f.dpi))).or(saved).unwrap_or((Bounds{width:760,height:540,..start},None));
         let dpi=GetDpiForWindow(hwnd).max(96);
         let physical=Bounds{width:window_layout::scale_dimension(remembered.width,saved_dpi.unwrap_or(96),dpi),
             height:window_layout::scale_dimension(remembered.height,saved_dpi.unwrap_or(96),dpi),..start};
@@ -1240,7 +1424,7 @@ mod tests {
                     font_px: core::DEFAULT_FONT_PX, dir: dir.clone(), tray_icon: null_mut(),
                     tray_ready: false, taskbar_created: 0,
                     normal_bounds: Bounds { x: 0, y: 0, width: 400, height: 300 },
-                    normal_dpi:96, rolled: false, topmost: false, drag:None, last_drag_resized:false, placing:false, accent:chrome::RED,
+                    normal_dpi:96, preference:Preference::default(), docking_snapshot:Snapshot::read(&dir).ok(), pending_mode:None, rolled: false, topmost: false, drag:None, last_drag_resized:false, placing:false, placement_valid:true, was_iconic:false, accent:chrome::RED,
                 });
             });
             assert_ne!(SetWindowTextW(edit, wide("new first note text").as_ptr()), 0);

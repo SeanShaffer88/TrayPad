@@ -3,7 +3,7 @@ schema_version = 1
 [package]
 id = "traypad"
 name = "TrayPad"
-version = "1.5.0"
+version = "1.6.0"
 publisher = "Sean Shaffer"
 description = "A bare AMOLED notepad for Windows."
 main_executable = "TrayPad.exe"
@@ -46,7 +46,7 @@ location = "start_menu"
 default_enabled = true
 
 [[install.shortcuts]]
-name = "TrayPad Desktop"
+name = "TrayPad"
 target = "{app}/TrayPad.exe"
 location = "desktop"
 default_enabled = true
@@ -57,6 +57,12 @@ target = "{app}/TrayPad.exe"
 location = "startup"
 arguments = "--tray"
 default_enabled = false
+
+# Signed same-location alias; requires independently qualified AppWrap runtime.
+[[install.shortcut_renames]]
+location = "desktop"
+previous_name = "TrayPad Desktop"
+name = "TrayPad"
 
 [[install.finish]]
 type = "run"

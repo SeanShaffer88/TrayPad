@@ -3,6 +3,11 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+// Shared placement and persistence contracts.
+#[path = "window_layout/docking.rs"]
+pub mod docking;
+#[path = "window_layout/docking_storage.rs"]
+pub mod docking_storage;
 
 const FILE: &str = "window.txt";
 const LEGACY: &str = "traypad-window-v1";
